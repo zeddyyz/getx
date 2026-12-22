@@ -1,3 +1,7 @@
+## [5.0.2]
+
+- Fix runtime errors when adding items to `RxList()`, `RxMap()`, and `RxSet()`. Each instance now starts with its own mutable collection.
+
 ## [5.0.0-release-candidate-9.3.2]
 
 - Fix pana score
