@@ -92,6 +92,33 @@ void main() {
     await tester.pumpWidget(const SizedBox());
     expect(draft.isClosed, isTrue);
   });
+
+  testWidgets('popping a signed-in page closes the session but keeps the draft',
+      (tester) async {
+    final draft = await mount(tester);
+    router.push('/lab');
+    await tester.pumpAndSettle();
+    await tester.pump(const Duration(milliseconds: 200));
+    final context = tester.element(find.byType(GetSelector<DraftFeed, String>));
+    final feed = context.readController<DraftFeed>();
+    final session = context.readScope();
+    expect(session.find<DraftStore>(), same(feed.store));
+    await tester.tap(find.text('Account A'));
+    await tester.pumpAndSettle();
+    expect(context.readScope(), same(session));
+    await tester.tap(find.text('Slow read'));
+    await tester.pump();
+    router.pop();
+    await tester.pumpAndSettle();
+    expect(session.isClosed, isTrue);
+    expect(feed.isClosed, isTrue);
+    expect(feed.store.isClosed, isTrue);
+    await tester.pump(const Duration(seconds: 2));
+    expect(feed.stateOrNull, 'Account A · revision 1');
+    expect(editor(tester), same(draft));
+    expect(draft.isClosed, isFalse);
+  });
+
   testWidgets('switching accounts isolates reads and signs out cleanly',
       (tester) async {
     final draft = await mount(tester);
@@ -99,9 +126,8 @@ void main() {
     await tester.pumpAndSettle();
     await tester.pump(const Duration(milliseconds: 200));
     DraftFeed feed() => tester
-        .widget<GetSelector<DraftFeed, String>>(
-            find.byType(GetSelector<DraftFeed, String>))
-        .controller!;
+        .element(find.byType(GetSelector<DraftFeed, String>))
+        .readController<DraftFeed>();
     final a = feed();
     expect(find.text('Account A · revision 1'), findsOneWidget);
     expect(Get.isRegistered<DraftStore>(), isFalse);

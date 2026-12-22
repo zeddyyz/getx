@@ -2,6 +2,7 @@ import 'package:flutter/widgets.dart';
 
 import '../../../instance_manager.dart';
 import '../rx_flutter/rx_ticket_provider_mixin.dart';
+import 'controller_scope.dart';
 import 'get_state.dart';
 import 'get_widget_cache.dart';
 
@@ -50,17 +51,38 @@ abstract class GetWidget<S extends GetLifeCycleMixin> extends GetWidgetCache {
   @protected
   final String? tag = null;
 
-  S get controller => GetWidget._cache[this] as S;
+  /// Capture this value during build if the same widget can be mounted in
+  /// multiple places. A later callback can also use context.readController<S>().
+  S get controller {
+    final cache = _cache[this];
+    if (cache == null || cache.controllers.isEmpty) {
+      throw StateError('Cannot read $S from an unmounted GetWidget.');
+    }
+    final current = cache.building;
+    if (current != null) return current as S;
+    final first = cache.controllers.values.first;
+    if (cache.controllers.values.every((c) => identical(c, first))) {
+      return first as S;
+    }
+    throw StateError(
+        'This GetWidget has several controllers. Capture controller '
+        'in build or use context.readController<$S>() in the callback.');
+  }
 
-  // static final _cache = <GetWidget, GetLifeCycleBase>{};
-
-  static final _cache = Expando<GetLifeCycleMixin>();
+  static final _cache = Expando<_Mounts>();
 
   @protected
   Widget build(BuildContext context);
 
   @override
   WidgetCache createWidgetCache() => _GetCache<S>();
+}
+
+// A const widget may back multiple elements. A getter on that widget alone
+// can only disambiguate them during build. Context stays element-specific.
+class _Mounts {
+  final controllers = Map<Object, GetLifeCycleMixin>.identity();
+  GetLifeCycleMixin? building;
 }
 
 class _GetCache<S extends GetLifeCycleMixin> extends WidgetCache<GetWidget<S>> {
@@ -71,27 +93,40 @@ class _GetCache<S extends GetLifeCycleMixin> extends WidgetCache<GetWidget<S>> {
     final tag = widget!.tag;
     _owns = Get.getInstanceInfo<S>(tag: tag).isCreate;
     _controller = Get.find<S>(tag: tag);
-    GetWidget._cache[widget!] = _controller;
+  }
+
+  void _mount() {
+    final mounts = GetWidget._cache[widget!] ??= _Mounts();
+    mounts.controllers[this] = _controller;
+  }
+
+  void _unmount(GetWidget<S> old) {
+    final mounts = GetWidget._cache[old];
+    if (mounts == null) return;
+    mounts.controllers.remove(this);
+    if (mounts.controllers.isEmpty) GetWidget._cache[old] = null;
   }
 
   @override
   void onInit() {
     super.onInit();
     _resolve();
+    _mount();
   }
 
   @override
   void didUpdateWidget(GetWidget<S> oldWidget) {
+    _unmount(oldWidget);
     if (oldWidget.tag != widget!.tag) {
       if (_owns) _controller.onDelete();
       _resolve();
-    } else {
-      GetWidget._cache[widget!] = _controller;
     }
+    _mount();
   }
 
   @override
   void onClose() {
+    _unmount(widget!);
     if (_owns) _controller.onDelete();
     super.onClose();
   }
@@ -99,12 +134,21 @@ class _GetCache<S extends GetLifeCycleMixin> extends WidgetCache<GetWidget<S>> {
   @override
   Widget build(BuildContext context) {
     syncTickerMode(_controller, context);
-    GetWidget._cache[widget!] = _controller;
     return Binder<S>(
-        key: ObjectKey(_controller),
-        global: false,
-        autoRemove: false,
-        init: () => _controller,
-        child: widget!.build(context));
+      key: ObjectKey(_controller),
+      global: false,
+      autoRemove: false,
+      init: () => _controller,
+      child: ControllerBinding<S>(_controller, Builder(builder: (context) {
+        final mounts = GetWidget._cache[widget!]!;
+        final previous = mounts.building;
+        mounts.building = _controller;
+        try {
+          return widget!.build(context);
+        } finally {
+          mounts.building = previous;
+        }
+      })),
+    );
   }
 }

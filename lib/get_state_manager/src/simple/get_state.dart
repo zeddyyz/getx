@@ -7,6 +7,7 @@ import 'package:flutter/material.dart';
 import '../../../instance_manager.dart';
 import '../../../get_instance/src/widget_controller.dart';
 import '../../get_state_manager.dart';
+import 'controller_scope.dart' show ControllerBinding;
 import 'list_notifier.dart';
 
 typedef InitBuilder<T> = T Function();
@@ -64,7 +65,8 @@ class GetBuilder<T extends GetxController> extends StatelessWidget {
     this.didUpdateWidget,
   }) : _factory = null;
 
-  /// One fresh controller per element, without a global registration.
+  /// One local factory call per element. Descendants can use readController.
+  /// Fresh controllers are owned here. Already started instances are borrowed.
   const GetBuilder.create(InitBuilder<T> create,
       {super.key,
       required this.builder,
@@ -99,7 +101,8 @@ class GetBuilder<T extends GetxController> extends StatelessWidget {
       child: Builder(builder: (context) {
         final controller = Bind.of<T>(context, rebuild: true);
         syncTickerMode(controller, context);
-        return builder(controller);
+        final child = builder(controller);
+        return global ? child : ControllerBinding<T>(controller, child);
       }),
     );
     // return widget.builder(controller!);

@@ -66,7 +66,9 @@ class EditorController extends GetxController {
   EditorController(this.id);
 
   final String id;
-  late final title = own(TextEditingController(), (c) => c.dispose());
+  late final title = textController();
+  late final focus = focusNode(debugLabel: 'Recipe title');
+  late final scroll = scrollController();
 
   @override
   void onInit() {
@@ -90,10 +92,12 @@ class EditorPage extends StatelessWidget {
     return Scaffold(
       appBar: AppBar(title: Text('Editor · ${editor.id}')),
       body: ListView(
+        controller: editor.scroll,
         padding: const EdgeInsets.all(24),
         children: [
           TextField(
               controller: editor.title,
+              focusNode: editor.focus,
               decoration: const InputDecoration(labelText: 'Recipe title')),
           const SizedBox(height: 24),
           FilledButton(

@@ -35,11 +35,24 @@ class _LabState extends State<LifecycleLab> {
             if (account == null)
               const Text('Signed out')
             else
-              _Session(key: ValueKey(account), account: account!),
+              _signedIn(account!),
           ],
         ),
       );
 }
+
+Widget _signedIn(String id) => DependencyScope(
+      key: ValueKey(id),
+      register: (scope) async {
+        await scope.ensureAsync(() => DraftStore(id));
+      },
+      loading: const LinearProgressIndicator(),
+      errorBuilder: (context, error, retry) => TextButton(
+        onPressed: retry,
+        child: const Text('Retry opening the store'),
+      ),
+      child: const _Session(),
+    );
 
 class DraftStore extends GetxService {
   DraftStore(this.account);
@@ -73,69 +86,50 @@ class DraftFeed extends StateController<String> {
   }
 }
 
-class _Session extends StatefulWidget {
-  const _Session({required super.key, required this.account});
-  final String account;
+class _Session extends StatelessWidget {
+  const _Session();
 
   @override
-  State<_Session> createState() => _SessionState();
+  Widget build(BuildContext context) {
+    final store = context.readDependency<DraftStore>();
+    return GetBuilder<DraftFeed>.create(
+      () => DraftFeed(store),
+      // Keep the controls stable. Only the selector tracks feed changes.
+      id: 'controls',
+      builder: (_) => const _FeedControls(),
+    );
+  }
 }
 
-class _SessionState extends State<_Session> {
-  final session = Get.scope();
-  late final Future<DraftStore> ready;
+class _FeedControls extends StatelessWidget {
+  const _FeedControls();
 
   @override
-  void initState() {
-    super.initState();
-    ready = session.ensureAsync(() => DraftStore(widget.account));
+  Widget build(BuildContext context) {
+    final feed = context.readController<DraftFeed>();
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        GetSelector<DraftFeed, String>(
+          select: (c) =>
+              c.status.isError ? 'Read failed' : c.stateOrNull ?? 'Loading…',
+          builder: (title) =>
+              Text(title, style: Theme.of(context).textTheme.titleLarge),
+        ),
+        Obx(() => feed.isRefreshing
+            ? const LinearProgressIndicator()
+            : const SizedBox(height: 4)),
+        const SizedBox(height: 16),
+        const Text('Start a slow read, then tap Fast read. '
+            'Only the latest result should appear.'),
+        Wrap(children: [
+          TextButton(
+              onPressed: () => feed.fetch(slow: true),
+              child: const Text('Slow read')),
+          TextButton(
+              onPressed: () => feed.fetch(), child: const Text('Fast read')),
+        ]),
+      ],
+    );
   }
-
-  @override
-  void dispose() {
-    // Flutter disposal is synchronous. Each account has an independent store.
-    unawaited(session.dispose());
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) => FutureBuilder<DraftStore>(
-        future: ready,
-        builder: (context, snapshot) {
-          if (snapshot.hasError) return const Text('Could not open the store');
-          if (!snapshot.hasData) return const LinearProgressIndicator();
-          return GetBuilder<DraftFeed>.create(
-            () => DraftFeed(session.find<DraftStore>()),
-            // Keep the controls stable. Only the selector tracks feed changes.
-            id: 'controls',
-            builder: (feed) => Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                GetSelector<DraftFeed, String>(
-                  controller: feed,
-                  select: (c) => c.status.isError
-                      ? 'Read failed'
-                      : c.stateOrNull ?? 'Loading…',
-                  builder: (title) => Text(title,
-                      style: Theme.of(context).textTheme.titleLarge),
-                ),
-                Obx(() => feed.isRefreshing
-                    ? const LinearProgressIndicator()
-                    : const SizedBox(height: 4)),
-                const SizedBox(height: 16),
-                const Text('Start a slow read, then tap Fast read. '
-                    'Only the latest result should appear.'),
-                Wrap(children: [
-                  TextButton(
-                      onPressed: () => feed.fetch(slow: true),
-                      child: const Text('Slow read')),
-                  TextButton(
-                      onPressed: () => feed.fetch(),
-                      child: const Text('Fast read')),
-                ]),
-              ],
-            ),
-          );
-        },
-      );
 }

@@ -4,7 +4,7 @@ A high-performance, lightweight state management and dependency injection soluti
 
 > **Migration note:** This version removes navigation (`GetMaterialApp`, `Get.to`, named routes), HTTP (`GetConnect`), animations, internationalization, `GetPlatform`, `GetResponsiveView`, context extensions, and general utilities. Use your own router. A widget can own a local controller through `ControllerScope.create`. For global registrations use `Get.delete()` at the ownership boundary. The `permanent` flag protects a registration from ordinary deletion.
 
-## Testing the lifecycle branch (5.1.0-dev.2)
+## Testing the lifecycle branch (5.1.0-dev.4)
 
 Use the `simple-state-lifecycle` Git ref and run `flutter pub get`. If this branch is already in your lockfile, run `flutter pub upgrade get` to fetch the latest commit. See the [GoRouter example](example/lib/main.dart) and [navigation tests](example/test/route_lifetime_test.dart). GoRouter is only a dependency of the example.
 
@@ -48,10 +48,35 @@ A separately pushed page or dialog may sit outside the original subtree. To borr
 
 | Lifetime | Setup | Cleanup |
 | --- | --- | --- |
-| One widget | `GetBuilder.create(Controller.new, builder: ...)` or `GetX.create(Controller.new, builder: ...)` | Unmount or change the key to close it. Pass the controller to children. |
+| One widget | `GetBuilder.create(Controller.new, builder: ...)` or `GetX.create(Controller.new, builder: ...)` | A fresh controller closes on unmount or key change. Descendants can use `context.readController<T>()`. |
 | A screen or subtree | `ControllerScope.create` | Unmount the owner. Descendants can borrow it with `.value`. |
-| A signed-in account | `final session = Get.scope()` | `await session.dispose()` also closes permanent values and services. |
+| A signed-in subtree | `DependencyScope(key: ValueKey(userId), register: ..., child: ...)` | The scope closes all session registrations on account change or unmount. |
+| A session managed outside the UI | `final session = Get.scope()` | `await session.dispose()` also closes permanent values and services. |
 | The app | `Get.put`, `Get.lazyPut` or `Get.ensureAsync` | Delete at the owning boundary, or `await Get.shutdown()` at app teardown. |
+
+### Own one session per account
+
+Place the owner above the signed-in area. Keep the same key to preserve the session on rebuild. Change the key on account switch and remove the widget on sign-out. The [GoRouter example](example/lib/lifecycle_lab.dart) demonstrates this lifecycle, including signing out while startup is in progress.
+
+```dart
+DependencyScope(
+  key: ValueKey(userId),
+  register: (scope) async {
+    final store = await scope.ensureAsync(() => DraftStore(userId));
+    scope.lazyPut(() => DraftFeed(store));
+  },
+  loading: const LinearProgressIndicator(),
+  errorBuilder: (context, error, retry) =>
+      TextButton(onPressed: retry, child: const Text('Try again')),
+  child: const SignedInArea(),
+)
+```
+
+Return or await every startup future that the child needs. The child mounts after registration completes. A failed attempt closes partially registered dependencies before offering retry. Each retry starts with an empty registry.
+
+From a descendant, `context.readDependency<DraftFeed>()` reads from the nearest session, including lazy registrations. Use `context.readScope()` to access the registry in an event handler or `DependencyScope.of(context)` to subscribe to registry replacement. A missing registration stays local to that scope. Use `Get.find` explicitly for app-wide dependencies. As with `Get.spawn`, callers own any spawned instances they request from a scope.
+
+### Own a session outside Flutter
 
 Keep the session on a coordinator or a State object outside `build`. Each scope is independent. Use `session.find` or pass the instance to its consumers. Switching accounts does not change what global `Get.find` returns.
 
@@ -71,7 +96,9 @@ Controllers and services include `own`, `defer`, `listenTo` and `track`. Existin
 
 ```dart
 class SearchController extends GetxController {
-  late final text = own(TextEditingController(), (c) => c.dispose());
+  late final text = textController();
+  late final focus = focusNode(debugLabel: 'Search');
+  late final resultsScroll = scrollController();
   final query = ''.obs;
 
   @override
@@ -85,9 +112,15 @@ class SearchController extends GetxController {
 }
 ```
 
+Store each helper result in a `late final` field. Each call creates a new resource and registers its disposal. Use `own` for any other resource, for example `own(TextEditingController.fromValue(initial), (c) => c.dispose())`.
+
 Use `listenTo(stream, handler)` to own a subscription or `rx.bindStream(stream, owner: this)` to bind a field. Without an owner, save the returned subscription and cancel it when finished. Cleanup callbacks start in reverse order. Await `controller.drained` after deletion to wait for asynchronous cleanup. Call `super.onClose()` when overriding the method so other mixins can finish their work.
 
 ### What changes for existing code
+
+- `GetBuilder.create` and `GetX.create` now make their controller available below the builder through the same `context.readController<T>()` lookup as `ControllerScope.create`. For `GetxController`, `watchController` subscribes to ungrouped `update()` calls. Use `Obx` to observe reactive values. A factory returning an already started object borrows it. Prefer `ControllerScope.value` for intentional sharing.
+- A synchronous lookup of a lazy controller with async `onInit` now shares that exact instance with `findAsync`. Removing it before startup completes still rejects an explicit async lookup. The implicit background wait handles normal removal quietly.
+- `GetSelector` owns one instance when it resolves a global `Get.spawn` registration. Changing registrations or unmounting closes that instance. Explicitly passed and locally provided controllers remain borrowed.
 
 - A widget that resolves an existing singleton, including one created lazily, borrows it. The original registrar owns deletion. A widget cannot delete a replacement installed under the same tag. Existing local `global: false` widgets close their instance by default. Use `autoRemove: false` for external ownership.
 - `Bind.put`, `Bind.lazyPut` and `Bind.spawn` register when mounted. `Bind.create` stays local. Use a fresh key for a new controller of the same type and tag. `ValueBuilder` disposes the current notifier or stream controller by default. Set `autoDispose: false` when borrowing.
@@ -172,7 +205,7 @@ GetSelector<Counter, int>(
 )
 ```
 
-Pass a controller explicitly, or omit it to use the closest `ControllerScope` followed by a global lookup. A tag requests a tagged global instance. Select immutable values or provide `equals`. A selector can also respond to `update()` and optional group IDs.
+Pass a controller explicitly, or omit it to use the closest local controller from `ControllerScope`, a local builder or `GetWidget`, followed by a global lookup. For session registrations, pass `controller: context.readDependency<Counter>()`. A tag requests a tagged global instance. Select immutable values or provide `equals`. A selector can also respond to `update()` and optional group IDs.
 
 ## Dependency Management
 
@@ -264,6 +297,23 @@ class AwesomeView extends GetView<AwesomeController> {
 ## GetWidget
 
 `Get.spawn(Controller.new)` creates a fresh instance for each lookup. The caller owns that instance. `GetWidget<Controller>` caches a spawned controller for one mounted element and closes it on unmount or a tag change. `GetView` performs a new lookup on each getter call and works best with a singleton.
+
+If the same `GetWidget` object is mounted in multiple places, each mount can own a different spawned controller. Capture `final current = controller` in `build`, or read through that element's context in a callback. A direct `controller` getter outside build throws `StateError` if several distinct controllers match.
+
+```dart
+class CounterRow extends GetWidget<Counter> {
+  const CounterRow({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    final current = controller;
+    return TextButton(
+      onPressed: () => context.readController<Counter>().increment(),
+      child: Obx(() => Text(current.count.value.toString())),
+    );
+  }
+}
+```
 
 ## GetxService
 

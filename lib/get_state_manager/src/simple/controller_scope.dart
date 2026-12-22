@@ -1,5 +1,6 @@
 import 'package:flutter/widgets.dart';
 
+import '../../../get_instance/src/lifecycle.dart';
 import 'get_controllers.dart';
 import '../rx_flutter/rx_ticket_provider_mixin.dart';
 
@@ -34,7 +35,7 @@ class ControllerScope<T extends GetxController> extends StatelessWidget {
       throw StateError('Borrow an already started, open $T.');
     }
     syncTickerMode(value, context);
-    return _Slot<T>(value, child);
+    return ControllerBinding<T>(value, child);
   }
 }
 
@@ -69,7 +70,7 @@ class _OwnerState<T extends GetxController> extends State<_Owner<T>> {
   @override
   Widget build(BuildContext context) {
     syncTickerMode(controller, context);
-    return _Slot<T>(controller, widget.child);
+    return ControllerBinding<T>(controller, widget.child);
   }
 
   @override
@@ -84,37 +85,45 @@ class _OwnerState<T extends GetxController> extends State<_Owner<T>> {
 
 /// Only depends on instance replacement, allowing selectors to subscribe
 /// independently to individual fields.
-class _Slot<T extends GetxController> extends InheritedWidget {
-  _Slot(this.controller, Widget child)
-      : super(child: _Updates<T>(controller, child));
+class ControllerBinding<T extends GetLifeCycleMixin> extends InheritedWidget {
+  ControllerBinding(T value, Widget child, {super.key})
+      : controller = value,
+        super(
+            child: value is Listenable
+                ? _Updates<T>(value as Listenable, child)
+                : child);
   final T controller;
   @override
-  bool updateShouldNotify(_Slot<T> oldWidget) =>
+  bool updateShouldNotify(ControllerBinding<T> oldWidget) =>
       !identical(oldWidget.controller, controller);
 }
 
-class _Updates<T extends GetxController> extends InheritedNotifier<T> {
-  const _Updates(T controller, Widget child)
+class _Updates<T extends GetLifeCycleMixin>
+    extends InheritedNotifier<Listenable> {
+  const _Updates(Listenable controller, Widget child)
       : super(notifier: controller, child: child);
 }
 
 extension ControllerLookup on BuildContext {
   /// Resolve only a local instance. Optionally listen to controller replacement.
-  T? maybeController<T extends GetxController>({bool watchIdentity = false}) {
+  T? maybeController<T extends GetLifeCycleMixin>(
+      {bool watchIdentity = false}) {
     final slot = watchIdentity
-        ? dependOnInheritedWidgetOfExactType<_Slot<T>>()
-        : getInheritedWidgetOfExactType<_Slot<T>>();
+        ? dependOnInheritedWidgetOfExactType<ControllerBinding<T>>()
+        : getInheritedWidgetOfExactType<ControllerBinding<T>>();
     final value = slot?.controller;
     return value == null || value.isClosed ? null : value;
   }
 
-  T readController<T extends GetxController>() =>
+  T readController<T extends GetLifeCycleMixin>() =>
       maybeController<T>() ??
-      (throw StateError('No live ControllerScope<$T> above this context.'));
+      (throw StateError(
+          'No live local controller of type $T above this context.'));
 
   T watchController<T extends GetxController>() {
     dependOnInheritedWidgetOfExactType<_Updates<T>>();
     return maybeController<T>(watchIdentity: true) ??
-        (throw StateError('No live ControllerScope<$T> above this context.'));
+        (throw StateError(
+            'No live local controller of type $T above this context.'));
   }
 }

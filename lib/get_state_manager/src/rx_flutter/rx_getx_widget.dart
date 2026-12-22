@@ -4,6 +4,7 @@ import 'package:flutter/widgets.dart';
 import '../../../get_instance/src/widget_controller.dart';
 import 'rx_ticket_provider_mixin.dart';
 import '../../../get_instance/src/lifecycle.dart';
+import '../simple/controller_scope.dart' show ControllerBinding;
 import '../simple/list_notifier.dart';
 
 typedef GetXControllerBuilder<T extends GetLifeCycleMixin> = Widget Function(
@@ -37,7 +38,8 @@ class GetX<T extends GetLifeCycleMixin> extends StatefulWidget {
     this.init,
   }) : _factory = null;
 
-  /// A fresh, locally owned reactive controller for this widget.
+  /// One local factory call per element. Descendants can use readController.
+  /// Fresh controllers are owned here. Already started instances are borrowed.
   const GetX.create(T Function() create,
       {super.key,
       required this.builder,
@@ -74,7 +76,10 @@ class GetX<T extends GetLifeCycleMixin> extends StatefulWidget {
 class GetXState<T extends GetLifeCycleMixin> extends State<GetX<T>> {
   T? controller;
   late WidgetController<T> _handle;
-  late final _observer = NotifyData(disposers: disposers, updater: _update);
+  late final _observer = NotifyData(
+      disposers: disposers,
+      updater: _update,
+      throwException: widget._factory == null);
 
   void _attach() {
     _handle = WidgetController<T>(
@@ -134,8 +139,9 @@ class GetXState<T extends GetLifeCycleMixin> extends State<GetX<T>> {
   @override
   Widget build(BuildContext context) {
     syncTickerMode(controller, context);
-    return Notifier.instance
-        .append(_observer, () => widget.builder(controller!));
+    final child =
+        Notifier.instance.append(_observer, () => widget.builder(controller!));
+    return widget.global ? child : ControllerBinding<T>(controller!, child);
   }
 
   @override

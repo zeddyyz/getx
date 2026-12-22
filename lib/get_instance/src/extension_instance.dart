@@ -17,6 +17,10 @@ class InstanceInfo {
   final bool isPrepared;
   final bool? isInit;
   final bool isStarting;
+
+  /// Stable during one registration, including while a lazy value starts.
+  /// Compare by identity to detect replacement under the same type and tag.
+  final Object? registrationId;
   const InstanceInfo({
     required this.isPermanent,
     required this.isSingleton,
@@ -24,6 +28,7 @@ class InstanceInfo {
     required this.isPrepared,
     required this.isInit,
     this.isStarting = false,
+    this.registrationId,
   });
 
   @override
@@ -63,7 +68,9 @@ class _Entry {
   final bool singleton;
   Object? value;
   bool ready = false;
+  late final id = Object();
   bool syncAccess = false;
+  bool hasAsyncReader = false;
   bool building = false;
   bool dirty = false;
   Future<Object?>? pending;
@@ -117,6 +124,10 @@ class _Registry {
 
 final _registries = Expando<_Registry>();
 final _pathKey = Object();
+
+class _RemovedDuringStartup extends StateError {
+  _RemovedDuringStartup(_Key key) : super('$key removed during startup');
+}
 
 void _close(Object? value) {
   if (value is GetLifeCycleMixin) value.onDelete();
@@ -226,6 +237,7 @@ extension Inst on GetInterface {
   InstanceInfo getInstanceInfo<S>({String? tag}) {
     final entry = _entries[(S, tag)];
     return InstanceInfo(
+        registrationId: entry?.id,
         isPermanent: entry?.permanent,
         isSingleton: entry?.singleton,
         isRegistered: entry != null,
@@ -286,7 +298,7 @@ extension Inst on GetInterface {
         instance.onStart();
       }
       if (_entries[key] != entry) {
-        throw StateError('$key removed during startup');
+        throw _RemovedDuringStartup(key);
       }
       if (entry.singleton &&
           instance is GetLifeCycleMixin &&
@@ -294,9 +306,20 @@ extension Inst on GetInterface {
         // Preserve immediate access for legacy synchronous put/find callers.
         // Async readers still join the original onInit and see its failure.
         entry.building = false;
-        final started = instance as S;
-        unawaited(_resolveAsync<S>(key, entry, () => started));
         entry.syncAccess = true;
+        // This extra listener owns only the implicit startup. Explicit async
+        // readers still receive failures, including removal during startup.
+        final startup = _resolveAsync<S>(key, entry, null);
+        unawaited(startup.then<void>((_) {},
+            onError: (Object error, StackTrace stack) {
+          if (error is _RemovedDuringStartup || entry.hasAsyncReader) return;
+          FlutterError.reportError(FlutterErrorDetails(
+            exception: error,
+            stack: stack,
+            library: 'get',
+            context: ErrorDescription('while initializing $key'),
+          ));
+        }));
       } else {
         entry.ready = entry.singleton;
       }
@@ -362,7 +385,10 @@ extension Inst on GetInterface {
     }
     if (active != null) caller!.waiting.add(startup);
     final pending = entry.pending;
-    if (pending != null) return pending as Future<S>;
+    if (pending != null) {
+      entry.hasAsyncReader = true;
+      return pending as Future<S>;
+    }
     final result = Completer<S>();
     if (entry.singleton) {
       entry.pending = result.future;
@@ -371,10 +397,15 @@ extension Inst on GetInterface {
     runZoned(() async {
       Object? instance;
       try {
-        final raw = entry.factory != null ? entry.factory!() : create!();
+        // A synchronous lazy lookup has already invoked the factory.
+        final raw = entry.syncAccess
+            ? entry.value
+            : entry.factory != null
+                ? entry.factory!()
+                : create!();
         instance = raw is Future ? await raw : raw;
         if (_entries[key] != entry) {
-          throw StateError('$key removed during startup');
+          throw _RemovedDuringStartup(key);
         }
         if (entry.singleton) entry.value = instance;
         if (instance is GetLifeCycleMixin) {
@@ -383,7 +414,7 @@ extension Inst on GetInterface {
         }
         if (_entries[key] != entry ||
             (instance is GetLifeCycleMixin && instance.isClosed)) {
-          throw StateError('$key removed during startup');
+          throw _RemovedDuringStartup(key);
         }
         entry.ready = entry.singleton;
         result.complete(instance as S);

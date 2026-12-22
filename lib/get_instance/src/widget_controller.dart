@@ -48,6 +48,10 @@ class WidgetController<T> {
     final instance = create();
     if (instance is GetLifeCycleMixin) {
       if (instance.isClosed) throw StateError('Cannot start a closed $T');
+      // A local factory may return a service or controller that an outer
+      // owner has already started. Never take ownership from that owner.
+      if (instance.initialized || instance.isInitializing) return instance;
+      _owned = true;
       try {
         instance.onStart();
       } catch (_) {
@@ -62,7 +66,9 @@ class WidgetController<T> {
     final value = _instance;
     _instance = null;
     if (!autoRemove) return;
-    if ((!global || _spawned) && value is GetLifeCycleMixin) value.onDelete();
+    if (((!global && _owned) || _spawned) && value is GetLifeCycleMixin) {
+      value.onDelete();
+    }
     if (global && (_owned || assignId)) _remove?.call();
   }
 }

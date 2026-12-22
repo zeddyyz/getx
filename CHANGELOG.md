@@ -1,3 +1,14 @@
+## [5.1.0-dev.4]
+
+This preview combines the planned dev.3 fixes and dev.4 features.
+
+- Add `DependencyScope` with keyed session ownership, asynchronous setup, loading, retry and cleanup on unmount. Read scoped dependencies with `context.readDependency` or `context.readScope`.
+- Expose locally provided controllers under `GetBuilder.create`, `GetX.create` and `GetWidget` through `readController`, `watchController` and `GetSelector`. Add owned `textController`, `focusNode` and `scrollController` helpers.
+- Share one instance when a synchronous lazy lookup starts async initialization. Handle early removal without an unobserved background error while retaining errors for explicit async readers.
+- Borrow already started controllers returned to local builders. Cache and close selector-owned spawns on registration change or unmount.
+- Resolve repeated `GetWidget` mounts by element. Capture `controller` in build or use `context.readController` in callbacks. Ambiguous getter access outside build now throws.
+- Exercise account switching, route removal during a read, and sign-out during startup in the GoRouter example. SDK requirements and package dependencies are unchanged.
+
 ## [5.1.0-dev.2]
 
 - Add isolated `Get.scope()` sessions, shared `ensureAsync` startup, `findAsync` with optional registration timeout, `isReady` and awaitable `shutdown`. Detect circular startup and roll back failed or superseded registrations.
