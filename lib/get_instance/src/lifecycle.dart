@@ -35,13 +35,18 @@ mixin GetLifeCycleMixin {
   /// ```
   @protected
   @mustCallSuper
-  FutureOr<void> onInit() {
-    Engine.instance.addPostFrameCallback((_) => onReady());
+  FutureOr<void> onInit() {}
+
+  void _scheduleReady() {
+    if (isClosed) return;
+    final binding = Engine.instance;
+    binding.addPostFrameCallback((_) {
+      if (!isClosed) onReady();
+    });
+    binding.ensureVisualUpdate();
   }
 
-  /// Called 1 frame after onInit(). It is the perfect place to enter
-  /// navigation events, like snackbar, dialogs, or a new route, or
-  /// async request.
+  /// Called after initialization and a frame, if the instance is still open.
   void onReady() {}
 
   /// Called before [onDelete] method. [onClose] might be used to
@@ -67,8 +72,13 @@ mixin GetLifeCycleMixin {
   void onStart() {
     // _checkIfAlreadyConfigured();
     if (_initialized) return;
-    onInit();
+    final result = onInit();
     _initialized = true;
+    if (result is Future<void>) {
+      unawaited(result.then((_) => _scheduleReady()));
+    } else {
+      _scheduleReady();
+    }
   }
 
   /// Async version of [onStart] that awaits [onInit] if it returns a Future.
@@ -79,6 +89,7 @@ mixin GetLifeCycleMixin {
     if (_initialized) return;
     await onInit();
     _initialized = true;
+    _scheduleReady();
   }
 
   bool _isClosed = false;

@@ -183,20 +183,20 @@ Worker interval<T>(
   void Function()? onDone,
   bool? cancelOnError,
 }) {
-  var debounceActive = false;
+  Timer? timer;
   StreamSubscription sub = listener.listen(
-    (event) async {
-      if (debounceActive || !_conditional(condition)) return;
-      debounceActive = true;
-      await Future.delayed(time);
-      debounceActive = false;
-      callback(event);
+    (event) {
+      if ((timer?.isActive ?? false) || !_conditional(condition)) return;
+      timer = Timer(time, () => callback(event));
     },
     onError: onError,
     onDone: onDone,
     cancelOnError: cancelOnError,
   );
-  return Worker(sub.cancel, '[interval]');
+  return Worker(() {
+    timer?.cancel();
+    return sub.cancel();
+  }, '[interval]');
 }
 
 /// [debounce] is similar to [interval], but sends the last value.
@@ -238,7 +238,10 @@ Worker debounce<T>(
     onDone: onDone,
     cancelOnError: cancelOnError,
   );
-  return Worker(sub.cancel, '[debounce]');
+  return Worker(() {
+    newDebouncer.cancel();
+    return sub.cancel();
+  }, '[debounce]');
 }
 
 class Worker {

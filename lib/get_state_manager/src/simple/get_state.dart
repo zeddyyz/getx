@@ -336,6 +336,7 @@ class _FactoryBind<T> extends Bind<T> {
   @override
   Widget build(BuildContext context) {
     return Binder<T>(
+      init: init,
       create: create,
       global: global,
       autoRemove: autoRemove,
@@ -474,15 +475,10 @@ class BindElement<T> extends InheritedElement {
         }
       }
     } else {
-      if (widget.create != null) {
-        _controllerBuilder = () => widget.create!.call(this);
-        Get.spawn<T>(_controllerBuilder!, tag: widget.tag, permanent: false);
-      } else {
-        _controllerBuilder = widget.init;
-      }
-      _controllerBuilder =
-          (widget.create != null ? () => widget.create!.call(this) : null) ??
-              widget.init;
+      // Local bindings never publish a factory in the global registry.
+      _controllerBuilder = widget.create != null
+          ? () => widget.create!.call(this)
+          : widget.init;
       _isCreator = true;
       _needStart = true;
     }
@@ -530,12 +526,6 @@ class BindElement<T> extends InheritedElement {
 
   void dispose() {
     widget.dispose?.call(this);
-    if (_isCreator! || widget.assignId) {
-      if (widget.autoRemove && Get.isRegistered<T>(tag: widget.tag)) {
-        Get.delete<T>(tag: widget.tag);
-      }
-    }
-
     for (final disposer in disposers) {
       disposer();
     }
@@ -543,7 +533,14 @@ class BindElement<T> extends InheritedElement {
     disposers.clear();
 
     _remove?.call();
-    _controller = null;
+    if (widget.autoRemove && (_isCreator! || widget.assignId)) {
+      final instance = _controller;
+      if (!widget.global) {
+        if (instance is GetLifeCycleMixin) instance.onDelete();
+      } else if (Get.isRegistered<T>(tag: widget.tag)) {
+        Get.delete<T>(tag: widget.tag);
+      }
+    }
     _isCreator = null;
     _remove = null;
     _filter = null;

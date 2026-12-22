@@ -104,17 +104,19 @@ class GetXState<T extends GetLifeCycleMixin> extends State<GetX<T>> {
   @override
   void dispose() {
     if (widget.dispose != null) widget.dispose!(this);
-    if (_isCreator! || widget.assignId) {
-      if (widget.autoRemove && Get.isRegistered<T>(tag: widget.tag)) {
-        Get.delete<T>(tag: widget.tag);
-      }
-    }
-
     for (final disposer in disposers) {
       disposer();
     }
 
     disposers.clear();
+
+    if (widget.autoRemove && (_isCreator! || widget.assignId)) {
+      if (!widget.global) {
+        controller?.onDelete();
+      } else if (Get.isRegistered<T>(tag: widget.tag)) {
+        Get.delete<T>(tag: widget.tag);
+      }
+    }
 
     controller = null;
     _isCreator = null;

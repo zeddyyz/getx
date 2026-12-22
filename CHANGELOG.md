@@ -1,3 +1,9 @@
+## [5.0.3]
+
+- Close local controllers when `GetBuilder`, `GetX`, or `Bind.create` unmounts with automatic removal enabled. Leave global registrations of the same type intact.
+- Run `onReady` after successful initialization and a frame. Skip the callback when the instance has already closed.
+- Cancel pending `debounce` and `interval` callbacks when disposing their workers.
+
 ## [5.0.2]
 
 - Fix runtime errors when adding items to `RxList()`, `RxMap()`, and `RxSet()`. Each instance now starts with its own mutable collection.
