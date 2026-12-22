@@ -1,3 +1,9 @@
+## [5.1.0-dev.1]
+
+- Add `ControllerScope.create` and `ControllerScope.value` for widget-owned and borrowed controllers, with `readController` and `watchController` lookups.
+- Add `Cleanup` to manage subscriptions, workers, and other resources, plus `ServiceSlot` for shared asynchronous startup.
+- Include a GoRouter example covering stacked editors, route changes, and persistent tabs. The library has no dependency on GoRouter.
+
 ## [5.0.3]
 
 - Close local controllers when `GetBuilder`, `GetX`, or `Bind.create` unmounts with automatic removal enabled. Leave global registrations of the same type intact.

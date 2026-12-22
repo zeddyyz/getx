@@ -5,7 +5,57 @@
 
 A high-performance, lightweight state management and dependency injection solution for Flutter. This package provides reactive and simple state managers, a powerful DI system, and controller lifecycle management -- without any dependency on navigation, HTTP, or other unrelated concerns.
 
-> **Migration note:** This version removes navigation (`GetMaterialApp`, `Get.to`, named routes), HTTP (`GetConnect`), animations, internationalization, `GetPlatform`, `GetResponsiveView`, context extensions, and general utilities. Use Flutter's built-in `MaterialApp` and `Navigator` for routing. Controllers are disposed via `Get.delete()`, widget unmount (`autoRemove`), or `permanent: true`.
+> **Migration note:** This version removes navigation (`GetMaterialApp`, `Get.to`, named routes), HTTP (`GetConnect`), animations, internationalization, `GetPlatform`, `GetResponsiveView`, context extensions, and general utilities. Use your own router. A widget can own a local controller through `ControllerScope.create`. For global registrations use `Get.delete()` at the ownership boundary. The `permanent` flag protects a registration from ordinary deletion.
+
+## Testing the lifecycle branch (5.1.0-dev.1)
+
+Use the `simple-state-lifecycle` Git ref and run `flutter pub get`. See the [GoRouter example](example/lib/main.dart) and [navigation tests](example/test/route_lifetime_test.dart). GoRouter is only a dependency of the example.
+
+```yaml
+dependencies:
+  get:
+    git:
+      url: https://github.com/zeddyyz/getx.git
+      ref: simple-state-lifecycle
+```
+
+Wrap the page inside the route builder. Flutter mounts the owner, starts one fresh controller and calls its `onDelete()` when the owner is disposed. This in turn calls `onClose()` once. Rebuilding with the same key preserves the controller.
+
+```dart
+GoRoute(
+  path: '/edit/:id',
+  builder: (context, state) {
+    final id = state.pathParameters['id']!;
+    return ControllerScope<EditorController>.create(
+      key: ValueKey(id),
+      create: () => EditorController(id),
+      child: const EditorPage(),
+    );
+  },
+)
+```
+
+Inside `EditorPage`, use `context.readController<EditorController>()` for a one-time lookup, or `context.watchController<EditorController>()` to rebuild on ungrouped `update()` calls. Use `Obx` for reactive fields. Use a context below the scope. Existing `Get.find()` and `GetView` lookups only see global registrations.
+
+| Navigation action | Lifetime |
+| --- | --- |
+| Push a page or show a dialog | A covered editor stays alive while mounted. |
+| Pop the editor | Its owner closes when Flutter unmounts it, typically after the exit animation. An intercepted or canceled pop keeps it alive. |
+| Change the recipe ID on the same route | `ValueKey(id)` replaces the owner and starts a fresh editor. Choose a key that represents the controller's identity. |
+| Switch branches of `StatefulShellRoute.indexedStack` | Visited branches stay mounted. Pause work on visibility changes separately if needed. |
+| Redirect or call `go` | Only removed subtrees close. A shared shell can outlive several pages. |
+
+A separately pushed page or dialog may sit outside the original subtree. To borrow a controller, pass it explicitly or wrap that page in `ControllerScope<EditorController>.value(value: editor, child: ...)`. The borrower never closes it. Put the owner above the shared navigator if it must outlive multiple routes. Never register a scope-owned object globally or delete it manually.
+
+### Cleanup and services
+
+- Use `with Cleanup` and `own(TextEditingController(), (c) => c.dispose())`, `defer(...)`, `listenTo(stream, handler)` or `track(ever(rx, handler))` to register cleanup. Call `super.onClose()` if overriding it. Callbacks start in reverse registration order. Flutter disposal is synchronous. A separate shutdown coordinator can await `drained`.
+- Use a stable `ServiceSlot(MyService.new)` outside build for service startup. Concurrent `start()` calls share one attempt. Await startup before reading `value`, and await `close()` at the end of the app or session lifetime. This service is independent of the global registry. Return a `Future<void>` from asynchronous `onInit`.
+- Existing `GetBuilder` and `GetX` with `global: false` and default `autoRemove: true` now close the local controller. If the caller owns it, use `autoRemove: false` or `ControllerScope.value`.
+
+Run `flutter test` from the package root, then `cd example` and run `flutter test` to exercise GoRouter.
+
+## Contents
 
 - [Installing](#installing)
 - [Quick Start](#quick-start)
