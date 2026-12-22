@@ -102,9 +102,7 @@ Worker everAll(
   }
 
   Future<void> cancel() async {
-    for (var i in evers) {
-      i.cancel();
-    }
+    await Future.wait(evers.map((s) => s.cancel()));
   }
 
   return Worker(cancel, '[everAll]');
@@ -262,15 +260,16 @@ class Worker {
     Get.log('$runtimeType $type $msg');
   }
 
-  void dispose() {
-    if (_disposed) {
-      _log('already disposed');
-      return;
-    }
+  Future<void>? _cancellation;
+
+  Future<void> disposeAsync() {
+    if (_disposed) return _cancellation ?? Future.value();
     _disposed = true;
-    worker();
     _log('disposed');
+    return _cancellation = Future<void>.sync(worker);
   }
+
+  void dispose() => unawaited(disposeAsync());
 
   void call() => dispose();
 }

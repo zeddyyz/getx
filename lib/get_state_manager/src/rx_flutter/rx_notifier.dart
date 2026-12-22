@@ -37,75 +37,128 @@ mixin StateMixin<T> on ListNotifier {
 
   GetStatus<T> get status {
     reportRead();
-    return _status ??= _status = GetStatus.loading();
+    return _status ??= GetStatus<T>.loading();
+  }
+
+  int _request = 0;
+  bool _refreshing = false;
+  StackTrace? _errorStack;
+  Object? _lastError;
+
+  bool get _closed =>
+      isDisposed ||
+      (this is GetLifeCycleMixin && (this as GetLifeCycleMixin).isClosed);
+  bool get isRefreshing {
+    reportRead();
+    return _refreshing;
+  }
+
+  Object? get lastError {
+    reportRead();
+    return _lastError;
+  }
+
+  StackTrace? get errorStack {
+    reportRead();
+    return _errorStack;
+  }
+
+  T? get stateOrNull {
+    reportRead();
+    return _value;
   }
 
   T get state => value;
 
-  set status(GetStatus<T> newStatus) {
-    if (newStatus == status) return;
-    _status = newStatus;
-    if (newStatus is SuccessStatus<T>) {
-      _value = newStatus.data;
-    }
-    refresh();
+  set status(GetStatus<T> next) {
+    if (_closed) return;
+    ++_request;
+    _publish(next, error: next.error);
+  }
+
+  void _publish(GetStatus<T> next,
+      {bool refreshing = false, Object? error, StackTrace? stack}) {
+    final changed = next != (_status ??= GetStatus<T>.loading()) ||
+        refreshing != _refreshing ||
+        !identical(_lastError, error) ||
+        stack != _errorStack;
+    _status = next;
+    _refreshing = refreshing;
+    _lastError = error;
+    _errorStack = stack;
+    if (next is SuccessStatus<T>) _value = next.data;
+    if (next is EmptyStatus<T>) _value = null;
+    if (changed) refresh();
   }
 
   @protected
   T get value {
     reportRead();
+    if (_value == null && null is! T) {
+      throw StateError('No $T data yet. Check status or use stateOrNull.');
+    }
     return _value as T;
   }
 
   @protected
   set value(T newValue) {
-    if (_value == newValue) return;
-    _value = newValue;
-    refresh();
+    if (_closed || _value == newValue) return;
+    status = GetStatus<T>.success(newValue);
   }
 
   @protected
-  void change(GetStatus<T> status) {
-    if (status != this.status) {
-      this.status = status;
+  void change(GetStatus<T> next) => status = next;
+  void setSuccess(T data) => change(GetStatus<T>.success(data));
+  void setError(Object error) => change(GetStatus<T>.error(error));
+  void setLoading() => change(GetStatus<T>.loading());
+  void setEmpty() => change(GetStatus<T>.empty());
+
+  /// Only the latest read can publish. Errors are available via status,
+  /// lastError and errorStack. This does not cancel the underlying operation.
+  Future<void> load(
+    FutureOr<T> Function() fetch, {
+    T? initialData,
+    String? errorMessage,
+    bool useEmpty = true,
+    bool keepData = true,
+    bool Function(T value)? isEmpty,
+  }) async {
+    if (_closed) return;
+    final generation = ++_request;
+    final previous = _status;
+    if (keepData && (previous is SuccessStatus<T> || initialData != null)) {
+      _publish(
+          previous is SuccessStatus<T>
+              ? previous
+              : GetStatus<T>.success(initialData as T),
+          refreshing: true);
+    } else {
+      if (!keepData) _value = null;
+      _publish(GetStatus<T>.loading());
     }
-  }
-
-  void setSuccess(T data) {
-    change(GetStatus<T>.success(data));
-  }
-
-  void setError(Object error) {
-    change(GetStatus<T>.error(error));
-  }
-
-  void setLoading() {
-    change(GetStatus<T>.loading());
-  }
-
-  void setEmpty() {
-    change(GetStatus<T>.empty());
-  }
-
-  void futurize(Future<T> Function() body,
-      {T? initialData, String? errorMessage, bool useEmpty = true}) {
-    final compute = body;
-    _value ??= initialData;
-    status = GetStatus<T>.loading();
-    compute().then((newValue) {
-      if ((newValue == null || newValue._isEmpty()) && useEmpty) {
-        status = GetStatus<T>.empty();
-      } else {
-        status = GetStatus<T>.success(newValue);
+    late final GetStatus<T> result;
+    try {
+      final data = await fetch();
+      if (_closed || generation != _request) return;
+      final empty = useEmpty &&
+          (isEmpty?.call(data) ?? (data == null || data._isEmpty()));
+      result = empty ? GetStatus<T>.empty() : GetStatus<T>.success(data);
+    } catch (error, stack) {
+      if (!_closed && generation == _request) {
+        _publish(GetStatus<T>.error(errorMessage ?? error),
+            error: error, stack: stack);
       }
-
-      refresh();
-    }, onError: (err) {
-      status = GetStatus.error(
-          err is Exception ? err : Exception(errorMessage ?? err.toString()));
-      refresh();
-    });
+      return;
+    }
+    if (!_closed && generation == _request) _publish(result);
   }
+
+  Future<void> futurize(Future<T> Function() body,
+          {T? initialData, String? errorMessage, bool useEmpty = true}) =>
+      load(body,
+          initialData: initialData,
+          errorMessage: errorMessage,
+          useEmpty: useEmpty);
 }
 
 typedef FuturizeCallback<T> = Future<T> Function(VoidCallback fn);
@@ -117,24 +170,20 @@ class GetListenable<T> extends ListNotifierSingle implements RxInterface<T> {
 
   StreamController<T>? _controller;
 
-  StreamController<T> get subject {
-    if (_controller == null) {
-      _controller =
-          StreamController<T>.broadcast(onCancel: addListener(_streamListener));
-      _controller?.add(_value);
+  StreamController<T> get subject =>
+      _controller ??= StreamController<T>.broadcast(
+        onListen: () => addListener(_streamListener),
+        onCancel: () {
+          if (!isDisposed) removeListener(_streamListener);
+        },
+      );
 
-      ///TODO: report to controller dispose
-    }
-    return _controller!;
-  }
-
-  void _streamListener() {
-    _controller?.add(_value);
-  }
+  void _streamListener() => _controller?.add(_value);
 
   @override
   @mustCallSuper
   void close() {
+    if (isDisposed) return;
     removeListener(_streamListener);
     _controller?.close();
     dispose();
@@ -246,7 +295,7 @@ extension StateExt<T> on StateMixin<T> {
       } else if (status.isError) {
         return onError != null
             ? onError(status.errorMessage)
-            : Center(child: Text('A error occurred: ${status.errorMessage}'));
+            : Center(child: Text('An error occurred: ${status.errorMessage}'));
       } else if (status.isEmpty) {
         return onEmpty ??
             const SizedBox.shrink(); // Also can be widget(null); but is risky

@@ -106,7 +106,7 @@ void main() {
   testWidgets('a deleted service skips onReady when startup completes late',
       (tester) async {
     final s = SlowService();
-    final pending = Get.putAsync(s);
+    final pending = expectLater(Get.putAsync(s), throwsStateError);
     Get.delete<SlowService>(force: true);
     s.startup.complete();
     await tester.pump();

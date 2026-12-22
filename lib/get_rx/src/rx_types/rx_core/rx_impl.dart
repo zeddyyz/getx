@@ -124,16 +124,20 @@ mixin RxObjectMixin<T> on GetListenable<T> {
     return subscription;
   }
 
-  /// Binds an existing `Stream<T>` to this `Rx<T>` to keep the values in sync.
-  /// You can bind multiple sources to update the value.
-  /// Closing the subscription will happen automatically when the observer
-  /// Widget (`GetX` or `Obx`) gets unmounted from the Widget tree.
-  void bindStream(Stream<T> stream) {
-    // final listSubscriptions =
-    //     _subscriptions[subject] ??= <StreamSubscription>[];
-
+  /// Outside an observer pass the owning controller, or cancel the returned
+  /// subscription explicitly. Several independent sources may be bound.
+  StreamSubscription<T> bindStream(Stream<T> stream,
+      {GetLifeCycleMixin? owner}) {
+    if (owner?.isClosed == true || isDisposed) {
+      throw StateError('Cannot bind a stream after disposal.');
+    }
     final sub = stream.listen((va) => value = va);
-    reportAdd(sub.cancel);
+    if (owner != null) {
+      owner.defer(sub.cancel);
+    } else {
+      reportAdd(sub.cancel);
+    }
+    return sub;
   }
 }
 

@@ -7,6 +7,15 @@ import 'package:flutter/scheduler.dart';
 import '../../../get_instance/src/lifecycle.dart';
 import '../../get_state_manager.dart';
 
+/// Forward the nearest widget's ticker mode without a router observer.
+void syncTickerMode(Object? controller, BuildContext context) {
+  if (controller is GetSingleTickerProviderStateMixin) {
+    controller.didChangeDependencies(context);
+  } else if (controller is GetTickerProviderStateMixin) {
+    controller.didChangeDependencies(context);
+  }
+}
+
 /// Used like `SingleTickerProviderMixin` but only with Get Controllers.
 /// Simplifies AnimationController creation inside GetxController.
 ///
@@ -30,6 +39,7 @@ import '../../get_state_manager.dart';
 mixin GetSingleTickerProviderStateMixin on GetxController
     implements TickerProvider {
   Ticker? _ticker;
+  bool _muted = false;
 
   @override
   Ticker createTicker(TickerCallback onTick) {
@@ -53,15 +63,20 @@ mixin GetSingleTickerProviderStateMixin on GetxController
     // event handler, and that thus TickerMode.of(context) would return true. We
     // can't actually check that here because if we're in initState then we're
     // not allowed to do inheritance checks yet.
+    _ticker!.muted = _muted;
     return _ticker!;
   }
 
   void didChangeDependencies(BuildContext context) {
-    if (_ticker != null) _ticker!.muted = !TickerMode.of(context);
+    // Flutter 3.22 predates TickerMode.valuesOf.
+    // ignore: deprecated_member_use
+    _muted = !TickerMode.of(context);
+    _ticker?.muted = _muted;
   }
 
   @override
   void onClose() {
+    disposeOwnedResources();
     assert(() {
       if (_ticker == null || !_ticker!.isActive) return true;
       throw FlutterError.fromParts(<DiagnosticsNode>[
@@ -110,12 +125,14 @@ mixin GetSingleTickerProviderStateMixin on GetxController
 /// ```
 mixin GetTickerProviderStateMixin on GetxController implements TickerProvider {
   Set<Ticker>? _tickers;
+  bool _muted = false;
 
   @override
   Ticker createTicker(TickerCallback onTick) {
     _tickers ??= <_WidgetTicker>{};
     final result = _WidgetTicker(onTick, this,
         debugLabel: kDebugMode ? 'created by ${describeIdentity(this)}' : null);
+    result.muted = _muted;
     _tickers!.add(result);
     return result;
   }
@@ -127,16 +144,19 @@ mixin GetTickerProviderStateMixin on GetxController implements TickerProvider {
   }
 
   void didChangeDependencies(BuildContext context) {
-    final muted = !TickerMode.of(context);
+    // Flutter 3.22 predates TickerMode.valuesOf.
+    // ignore: deprecated_member_use
+    _muted = !TickerMode.of(context);
     if (_tickers != null) {
       for (final ticker in _tickers!) {
-        ticker.muted = muted;
+        ticker.muted = _muted;
       }
     }
   }
 
   @override
   void onClose() {
+    disposeOwnedResources();
     assert(() {
       if (_tickers != null) {
         for (final ticker in _tickers!) {

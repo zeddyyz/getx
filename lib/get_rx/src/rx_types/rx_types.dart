@@ -5,6 +5,7 @@ import 'dart:collection';
 
 import 'package:flutter/foundation.dart';
 
+import '../../../get_instance/src/lifecycle.dart';
 import '../../../get_state_manager/src/rx_flutter/rx_notifier.dart';
 import '../rx_typedefs/rx_typedefs.dart';
 

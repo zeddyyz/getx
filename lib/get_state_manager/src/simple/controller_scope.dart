@@ -1,6 +1,7 @@
 import 'package:flutter/widgets.dart';
 
 import 'get_controllers.dart';
+import '../rx_flutter/rx_ticket_provider_mixin.dart';
 
 /// Provides a controller to descendants without a global registration.
 ///
@@ -32,6 +33,7 @@ class ControllerScope<T extends GetxController> extends StatelessWidget {
     if (!value.initialized || value.isClosed) {
       throw StateError('Borrow an already started, open $T.');
     }
+    syncTickerMode(value, context);
     return _Slot<T>(value, child);
   }
 }
@@ -50,7 +52,9 @@ class _OwnerState<T extends GetxController> extends State<_Owner<T>> {
   void initState() {
     super.initState();
     controller = widget.create();
-    if (controller.initialized || controller.isClosed) {
+    if (controller.initialized ||
+        controller.isInitializing ||
+        controller.isClosed) {
       throw StateError(
           'create must return a fresh $T. Use value for a borrowed controller.');
     }
@@ -63,7 +67,10 @@ class _OwnerState<T extends GetxController> extends State<_Owner<T>> {
   }
 
   @override
-  Widget build(BuildContext context) => _Slot<T>(controller, widget.child);
+  Widget build(BuildContext context) {
+    syncTickerMode(controller, context);
+    return _Slot<T>(controller, widget.child);
+  }
 
   @override
   void dispose() {
@@ -75,28 +82,39 @@ class _OwnerState<T extends GetxController> extends State<_Owner<T>> {
   }
 }
 
-class _Slot<T extends GetxController> extends InheritedNotifier<T> {
-  const _Slot(T controller, Widget child)
-      : super(notifier: controller, child: child);
+/// Only depends on instance replacement, allowing selectors to subscribe
+/// independently to individual fields.
+class _Slot<T extends GetxController> extends InheritedWidget {
+  _Slot(this.controller, Widget child)
+      : super(child: _Updates<T>(controller, child));
+  final T controller;
   @override
-  bool updateShouldNotify(covariant _Slot<T> oldWidget) =>
-      !identical(oldWidget.notifier, notifier);
+  bool updateShouldNotify(_Slot<T> oldWidget) =>
+      !identical(oldWidget.controller, controller);
+}
+
+class _Updates<T extends GetxController> extends InheritedNotifier<T> {
+  const _Updates(T controller, Widget child)
+      : super(notifier: controller, child: child);
 }
 
 extension ControllerLookup on BuildContext {
-  /// Read in event handlers. No update subscription.
+  /// Resolve only a local instance. Optionally listen to controller replacement.
+  T? maybeController<T extends GetxController>({bool watchIdentity = false}) {
+    final slot = watchIdentity
+        ? dependOnInheritedWidgetOfExactType<_Slot<T>>()
+        : getInheritedWidgetOfExactType<_Slot<T>>();
+    final value = slot?.controller;
+    return value == null || value.isClosed ? null : value;
+  }
+
   T readController<T extends GetxController>() =>
-      _resolve(getInheritedWidgetOfExactType<_Slot<T>>());
+      maybeController<T>() ??
+      (throw StateError('No live ControllerScope<$T> above this context.'));
 
-  /// Rebuild on ungrouped `update()` calls and when the borrowed instance changes.
-  T watchController<T extends GetxController>() =>
-      _resolve(dependOnInheritedWidgetOfExactType<_Slot<T>>());
-
-  T _resolve<T extends GetxController>(_Slot<T>? slot) {
-    final value = slot?.notifier;
-    if (value == null || value.isClosed) {
-      throw StateError('No live ControllerScope<$T> above this context.');
-    }
-    return value;
+  T watchController<T extends GetxController>() {
+    dependOnInheritedWidgetOfExactType<_Updates<T>>();
+    return maybeController<T>(watchIdentity: true) ??
+        (throw StateError('No live ControllerScope<$T> above this context.'));
   }
 }

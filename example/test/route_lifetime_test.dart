@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:get/get.dart';
 import 'package:go_router/go_router.dart';
+import 'package:simple_state_example/lifecycle_lab.dart';
 import 'package:simple_state_example/main.dart';
 
 EditorController editor(WidgetTester tester) =>
@@ -90,5 +91,50 @@ void main() {
 
     await tester.pumpWidget(const SizedBox());
     expect(draft.isClosed, isTrue);
+  });
+  testWidgets('switching accounts isolates reads and signs out cleanly',
+      (tester) async {
+    final draft = await mount(tester);
+    await tester.tap(find.text('Try account switching'));
+    await tester.pumpAndSettle();
+    await tester.pump(const Duration(milliseconds: 200));
+    DraftFeed feed() => tester
+        .widget<GetSelector<DraftFeed, String>>(
+            find.byType(GetSelector<DraftFeed, String>))
+        .controller!;
+    final a = feed();
+    expect(find.text('Account A · revision 1'), findsOneWidget);
+    expect(Get.isRegistered<DraftStore>(), isFalse);
+    await tester.tap(find.text('Slow read'));
+    await tester.pump();
+    await tester.tap(find.text('Fast read'));
+    await tester.pump(const Duration(milliseconds: 200));
+    expect(find.text('Account A · revision 3'), findsOneWidget);
+    await tester.pump(const Duration(seconds: 2));
+    expect(find.text('Account A · revision 3'), findsOneWidget);
+
+    await tester.tap(find.text('Slow read'));
+    await tester.tap(find.text('Account B'));
+    await tester.pumpAndSettle();
+    await tester.pump(const Duration(seconds: 2));
+    expect(a.isClosed, isTrue);
+    expect(a.store.isClosed, isTrue);
+    expect(find.text('Account B · revision 1'), findsOneWidget);
+    final b = feed();
+    await tester.tap(find.text('Sign out'));
+    await tester.pumpAndSettle();
+    expect(find.text('Signed out'), findsOneWidget);
+    expect(b.isClosed, isTrue);
+    expect(b.store.isClosed, isTrue);
+
+    await tester.tap(find.text('Account A'));
+    await tester.pump();
+    await tester.tap(find.text('Sign out'));
+    await tester.pumpAndSettle();
+    await tester.pump(const Duration(milliseconds: 200));
+    expect(find.text('Signed out'), findsOneWidget);
+    router.pop();
+    await tester.pumpAndSettle();
+    expect(editor(tester), same(draft));
   });
 }

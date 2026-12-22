@@ -35,7 +35,7 @@ abstract class GetxController extends ListNotifier with GetLifeCycleMixin {
   /// - [condition]: If false, the update will be skipped.
   ///
   void update([List<Object>? ids, bool condition = true]) {
-    if (!condition) {
+    if (!condition || isClosed) {
       return;
     }
     if (ids == null) {
@@ -83,24 +83,43 @@ mixin ScrollMixin on GetLifeCycleMixin {
   /// Flag to prevent multiple simultaneous top fetches
   bool _canFetchTop = true;
 
+  /// Override to prefetch before reaching an edge, in logical pixels.
+  double get prefetchDistance => 0;
+
   void _listener() {
-    if (scroll.position.atEdge) {
-      _checkIfCanLoadMore();
+    if (isClosed || scroll.positions.length != 1) return;
+    final position = scroll.position;
+    if (!position.hasContentDimensions) return;
+    if (position.extentBefore <= prefetchDistance) {
+      _fetch(true);
+    } else if (position.extentAfter <= prefetchDistance) {
+      _fetch(false);
     }
   }
 
-  Future<void> _checkIfCanLoadMore() async {
-    if (scroll.position.pixels == 0) {
-      if (!_canFetchTop) return;
+  Future<void> _fetch(bool top) async {
+    if (top ? !_canFetchTop : !_canFetchBottom) return;
+    if (top) {
       _canFetchTop = false;
-      await onTopScroll();
-      _canFetchTop = true;
     } else {
-      if (!_canFetchBottom) return;
       _canFetchBottom = false;
-      await onEndScroll();
-      _canFetchBottom = true;
     }
+    try {
+      await (top ? onTopScroll() : onEndScroll());
+    } catch (error, stack) {
+      if (!isClosed) onScrollError(error, stack);
+    } finally {
+      if (top) {
+        _canFetchTop = true;
+      } else {
+        _canFetchBottom = true;
+      }
+    }
+  }
+
+  void onScrollError(Object error, StackTrace stack) {
+    FlutterError.reportError(
+        FlutterErrorDetails(exception: error, stack: stack, library: 'get'));
   }
 
   /// this method is called when the scroll is at the bottom
@@ -143,15 +162,7 @@ abstract class RxController with GetLifeCycleMixin {}
 /// Example:
 /// ```dart
 /// class UserController extends StateController<User> {
-///   Future<void> fetchUser() async {
-///     change(null, status: RxStatus.loading());
-///     try {
-///       final user = await userRepository.getUser();
-///       change(user, status: RxStatus.success());
-///     } catch (e) {
-///       change(state, status: RxStatus.error(e.toString()));
-///     }
-///   }
+///   Future<void> fetchUser() => load(userRepository.getUser);
 /// }
 /// ```
 abstract class StateController<T> extends GetxController with StateMixin<T> {}
@@ -174,15 +185,7 @@ abstract class StateController<T> extends GetxController with StateMixin<T> {}
 ///     fetchData();
 ///   }
 ///
-///   Future<void> fetchData() async {
-///     change(state, status: RxStatus.loading());
-///     try {
-///       final data = await repository.getData();
-///       change(HomeState(data: data), status: RxStatus.success());
-///     } catch (e) {
-///       change(state, status: RxStatus.error(e.toString()));
-///     }
-///   }
+///   Future<void> fetchData() => load(repository.getData);
 /// }
 /// ```
 abstract class SuperController<T> extends FullLifeCycleController

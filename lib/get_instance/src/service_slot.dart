@@ -1,4 +1,3 @@
-import 'cleanup.dart';
 import 'lifecycle.dart';
 
 /// A single, explicitly owned service with shared asynchronous startup.
@@ -28,7 +27,9 @@ class ServiceSlot<T extends GetxService> {
     try {
       if (_closing != null) throw StateError('Slot is closed');
       final instance = _create();
-      if (instance.initialized || instance.isClosed) {
+      if (instance.initialized ||
+          instance.isInitializing ||
+          instance.isClosed) {
         throw StateError('Factory must return a new $T');
       }
       try {
@@ -48,8 +49,11 @@ class ServiceSlot<T extends GetxService> {
   }
 
   Future<void> _dispose(T instance) async {
-    instance.onDelete();
-    if (instance case final Cleanup cleanup) await cleanup.drained;
+    try {
+      instance.onDelete();
+    } finally {
+      await instance.drained;
+    }
   }
 
   /// Prevent late publication and await any pending startup and cleanup.

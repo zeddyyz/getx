@@ -5,6 +5,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 
 import '../../../instance_manager.dart';
+import '../../../get_instance/src/widget_controller.dart';
 import '../../get_state_manager.dart';
 import 'list_notifier.dart';
 
@@ -45,6 +46,7 @@ class GetBuilder<T extends GetxController> extends StatelessWidget {
   final void Function(Binder<T> oldWidget, BindElement<T> state)?
       didUpdateWidget;
   final T? init;
+  final InitBuilder<T>? _factory;
 
   const GetBuilder({
     super.key,
@@ -60,12 +62,29 @@ class GetBuilder<T extends GetxController> extends StatelessWidget {
     this.id,
     this.didChangeDependencies,
     this.didUpdateWidget,
-  });
+  }) : _factory = null;
+
+  /// One fresh controller per element, without a global registration.
+  const GetBuilder.create(InitBuilder<T> create,
+      {super.key,
+      required this.builder,
+      this.id,
+      this.filter,
+      this.initState,
+      this.dispose,
+      this.didChangeDependencies,
+      this.didUpdateWidget})
+      : _factory = create,
+        init = null,
+        tag = null,
+        global = false,
+        autoRemove = true,
+        assignId = false;
 
   @override
   Widget build(BuildContext context) {
-    return Binder(
-      init: init == null ? null : () => init!,
+    return Binder<T>(
+      init: _factory ?? (init == null ? null : () => init!),
       global: global,
       autoRemove: autoRemove,
       assignId: assignId,
@@ -79,6 +98,7 @@ class GetBuilder<T extends GetxController> extends StatelessWidget {
       didUpdateWidget: didUpdateWidget,
       child: Builder(builder: (context) {
         final controller = Bind.of<T>(context, rebuild: true);
+        syncTickerMode(controller, context);
         return builder(controller);
       }),
     );
@@ -124,53 +144,33 @@ abstract class Bind<T> extends StatelessWidget {
     String? tag,
     bool permanent = false,
   }) {
-    Get.put<S>(dependency, tag: tag, permanent: permanent);
     return _FactoryBind<S>(
-      autoRemove: permanent,
-      assignId: true,
-      tag: tag,
-    );
+        tag: tag,
+        autoRemove: !permanent,
+        initState: (state) => state._register(
+            () => Get.put<S>(dependency, tag: tag, permanent: permanent)));
   }
 
   static bool fenixMode = false;
 
-  static Bind lazyPut<S>(
-    InstanceBuilderCallback<S> builder, {
-    String? tag,
-    bool? fenix,
-    // VoidCallback? onInit,
-    VoidCallback? onClose,
-  }) {
-    Get.lazyPut<S>(builder, tag: tag, fenix: fenix ?? fenixMode);
-    return _FactoryBind<S>(
-      tag: tag,
-      // initState: (_) {
-      //   onInit?.call();
-      // },
-      dispose: (_) {
-        onClose?.call();
-      },
-    );
-  }
+  static Bind lazyPut<S>(InstanceBuilderCallback<S> builder,
+          {String? tag, bool? fenix, VoidCallback? onClose}) =>
+      _FactoryBind<S>(
+          tag: tag,
+          initState: (state) => state._register(() =>
+              Get.lazyPut<S>(builder, tag: tag, fenix: fenix ?? fenixMode)),
+          dispose: (_) => onClose?.call());
 
   static Bind create<S>(InstanceCreateBuilderCallback<S> builder,
-      {String? tag, bool permanent = true}) {
-    return _FactoryBind<S>(
-      create: builder,
-      tag: tag,
-      global: false,
-    );
-  }
+          {String? tag, bool permanent = true}) =>
+      _FactoryBind<S>(create: builder, tag: tag, global: false);
 
   static Bind spawn<S>(InstanceBuilderCallback<S> builder,
-      {String? tag, bool permanent = true}) {
-    Get.spawn<S>(builder, tag: tag, permanent: permanent);
-    return _FactoryBind<S>(
-      tag: tag,
-      global: false,
-      autoRemove: permanent,
-    );
-  }
+          {String? tag, bool permanent = true}) =>
+      _FactoryBind<S>(
+          tag: tag,
+          initState: (state) => state._register(
+              () => Get.spawn<S>(builder, tag: tag, permanent: permanent)));
 
   static S find<S>({String? tag}) => Get.find<S>(tag: tag);
 
@@ -189,20 +189,12 @@ abstract class Bind<T> extends StatelessWidget {
 
   static bool isPrepared<S>({String? tag}) => Get.isPrepared<S>(tag: tag);
 
-  static void replace<P>(P child, {String? tag}) {
-    final info = Get.getInstanceInfo<P>(tag: tag);
-    final permanent = (info.isPermanent ?? false);
-    delete<P>(tag: tag, force: permanent);
-    Get.put(child, tag: tag, permanent: permanent);
-  }
+  static void replace<P>(P child, {String? tag}) =>
+      Get.replace<P>(child, tag: tag);
 
   static void lazyReplace<P>(InstanceBuilderCallback<P> builder,
-      {String? tag, bool? fenix}) {
-    final info = Get.getInstanceInfo<P>(tag: tag);
-    final permanent = (info.isPermanent ?? false);
-    delete<P>(tag: tag, force: permanent);
-    Get.lazyPut(builder, tag: tag, fenix: fenix ?? permanent);
-  }
+          {String? tag, bool? fenix}) =>
+      Get.lazyReplace<P>(builder, tag: tag, fenix: fenix);
 
   factory Bind.builder({
     Widget? child,
@@ -409,6 +401,7 @@ class Binder<T> extends InheritedWidget {
   @override
   bool updateShouldNotify(Binder<T> oldWidget) {
     return oldWidget.id != id ||
+        oldWidget.tag != tag ||
         oldWidget.global != global ||
         oldWidget.autoRemove != autoRemove ||
         oldWidget.assignId != assignId;
@@ -427,84 +420,51 @@ class BindElement<T> extends InheritedElement {
 
   final disposers = <Disposer>[];
 
-  InitBuilder<T>? _controllerBuilder;
-
+  late WidgetController<T> _handle;
+  bool _registeredHere = false;
   T? _controller;
-
-  T get controller {
-    if (_controller == null) {
-      _controller = _controllerBuilder?.call();
-      _subscribeToController();
-      if (_controller == null) {
-        throw BindError(controller: T, tag: widget.tag);
-      }
-      return _controller!;
-    } else {
-      return _controller!;
-    }
-  }
-
-  bool? _isCreator = false;
-  bool? _needStart = false;
-  bool _wasStarted = false;
   VoidCallback? _remove;
   Object? _filter;
 
-  void initState() {
-    widget.initState?.call(this);
-
-    var isRegistered = Get.isRegistered<T>(tag: widget.tag);
-
-    if (widget.global) {
-      if (isRegistered) {
-        if (Get.isPrepared<T>(tag: widget.tag)) {
-          _isCreator = true;
-        } else {
-          _isCreator = false;
-        }
-
-        _controllerBuilder = () => Get.find<T>(tag: widget.tag);
-      } else {
-        _controllerBuilder =
-            () => (widget.create?.call(this) ?? widget.init?.call());
-        _isCreator = true;
-        if (widget.lazy) {
-          Get.lazyPut<T>(_controllerBuilder!, tag: widget.tag);
-        } else {
-          Get.put<T>(_controllerBuilder!(), tag: widget.tag);
-        }
-      }
-    } else {
-      // Local bindings never publish a factory in the global registry.
-      _controllerBuilder = widget.create != null
-          ? () => widget.create!.call(this)
-          : widget.init;
-      _isCreator = true;
-      _needStart = true;
+  T get controller {
+    if (_controller == null) {
+      _controller = _handle.value;
+      _subscribeToController(widget);
     }
+    return _controller!;
+  }
+
+  void _register(VoidCallback register) {
+    if (!Get.isRegistered<T>(tag: widget.tag)) {
+      register();
+      _registeredHere = true;
+    }
+  }
+
+  void initState() {
+    _registeredHere = false;
+    widget.initState?.call(this);
+    final create = widget.create;
+    _handle = WidgetController<T>(
+        global: widget.global,
+        tag: widget.tag,
+        factory: create == null ? widget.init : () => create(this) as T,
+        lazy: widget.lazy,
+        registeredHere: _registeredHere);
   }
 
   /// Register to listen Controller's events.
   /// It gets a reference to the remove() callback, to delete the
   /// setState "link" from the Controller.
-  void _subscribeToController() {
-    if (widget.filter != null) {
-      _filter = widget.filter!(_controller as T);
-    }
-    final filter = _filter != null ? _filterUpdate : getUpdate;
+  void _subscribeToController(Binder<T> config) {
+    _filter = config.filter?.call(_controller as T);
+    final filter = config.filter != null ? _filterUpdate : getUpdate;
     final localController = _controller;
-
-    if (_needStart == true && localController is GetLifeCycleMixin) {
-      localController.onStart();
-      _needStart = false;
-      _wasStarted = true;
-    }
-
     if (localController is GetxController) {
       _remove?.call();
-      _remove = (widget.id == null)
+      _remove = (config.id == null)
           ? localController.addListener(filter)
-          : localController.addListenerId(widget.id, filter);
+          : localController.addListenerId(config.id, filter);
     } else if (localController is Listenable) {
       _remove?.call();
       localController.addListener(filter);
@@ -533,19 +493,9 @@ class BindElement<T> extends InheritedElement {
     disposers.clear();
 
     _remove?.call();
-    if (widget.autoRemove && (_isCreator! || widget.assignId)) {
-      final instance = _controller;
-      if (!widget.global) {
-        if (instance is GetLifeCycleMixin) instance.onDelete();
-      } else if (Get.isRegistered<T>(tag: widget.tag)) {
-        Get.delete<T>(tag: widget.tag);
-      }
-    }
-    _isCreator = null;
     _remove = null;
+    _handle.release(autoRemove: widget.autoRemove, assignId: widget.assignId);
     _filter = null;
-    _needStart = null;
-    _controllerBuilder = null;
     _controller = null;
   }
 
@@ -556,13 +506,25 @@ class BindElement<T> extends InheritedElement {
 
   @override
   void update(Binder<T> newWidget) {
-    final oldNotifier = widget.id;
-    final newNotifier = newWidget.id;
-    if (oldNotifier != newNotifier && _wasStarted) {
-      _subscribeToController();
+    final old = widget;
+    final replace = old.tag != newWidget.tag || old.global != newWidget.global;
+    if (replace) {
+      dispose();
+    } else if (_controller != null &&
+        (old.id != newWidget.id || old.filter != newWidget.filter)) {
+      _subscribeToController(newWidget);
     }
-    widget.didUpdateWidget?.call(widget, this);
     super.update(newWidget);
+
+    newWidget.didUpdateWidget?.call(old, this);
+  }
+
+  @override
+  void updated(covariant Binder<T> oldWidget) {
+    if (oldWidget.tag != widget.tag || oldWidget.global != widget.global) {
+      initState();
+    }
+    super.updated(oldWidget);
   }
 
   @override
@@ -620,10 +582,6 @@ class BindError<T> extends Error {
   }
 }
 
-/// [Binding] should be extended.
-/// When using `GetMaterialApp`, all `GetPage`s and navigation
-/// methods (like Get.to()) have a `binding` property that takes an
-/// instance of Bindings to manage the
-/// dependencies() (via Get.put()) for the Route you are opening.
+/// Group related registrations and mount them in a [Binds] widget.
 // ignore: one_member_abstracts
 abstract class Binding extends BindingsInterface<List<Bind>> {}

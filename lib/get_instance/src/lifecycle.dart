@@ -3,17 +3,42 @@ import 'dart:async';
 import 'package:flutter/foundation.dart';
 
 import '../../get_core/get_core.dart';
+import '../../get_rx/src/rx_workers/rx_workers.dart';
 
-/// The [GetLifeCycle]
-///
-/// ```dart
-/// class SomeController with GetLifeCycle {
-///   SomeController() {
-///     configureLifeCycle();
-///   }
-/// }
-/// ```
+/// Common lifecycle and resource ownership for controllers and services.
 mixin GetLifeCycleMixin {
+  List<FutureOr<void> Function()>? _tasks;
+  Completer<void>? _done;
+  bool _draining = false;
+
+  /// Completes once deletion has started and all owned cleanup has settled.
+  Future<void> get drained {
+    if (_draining && _done == null) return Future.value();
+    return (_done ??= Completer<void>()).future;
+  }
+
+  /// Schedule an action such as removing a listener.
+  void defer(FutureOr<void> Function() dispose) {
+    if (isClosed) throw StateError('Cannot add cleanup after close.');
+    (_tasks ??= []).add(dispose);
+  }
+
+  /// Take responsibility for a new resource. Never pass borrowed resources.
+  T own<T>(T resource, FutureOr<void> Function(T resource) dispose) {
+    defer(() => dispose(resource));
+    return resource;
+  }
+
+  /// Cancel the subscription when this controller closes.
+  StreamSubscription<T> listenTo<T>(Stream<T> stream, void Function(T) onData,
+      {Function? onError}) {
+    if (isClosed) throw StateError('Cannot subscribe after close.');
+    return own(stream.listen(onData, onError: onError), (sub) => sub.cancel());
+  }
+
+  /// Dispose a worker when this controller closes.
+  Worker track(Worker worker) => own(worker, (w) => w.disposeAsync());
+
   /// Called immediately after the widget is allocated in memory.
   /// You might use this to initialize something for the controller.
   ///
@@ -49,7 +74,7 @@ mixin GetLifeCycleMixin {
   /// Called after initialization and a frame, if the instance is still open.
   void onReady() {}
 
-  /// Called before [onDelete] method. [onClose] might be used to
+  /// Called by [onDelete]. [onClose] might be used to
   /// dispose resources used by the controller. Like closing events,
   /// or streams before the controller is destroyed.
   /// Or dispose objects that can potentially create some memory leaks,
@@ -62,34 +87,35 @@ mixin GetLifeCycleMixin {
   /// Checks whether the controller has already been initialized.
   bool get initialized => _initialized;
 
-  /// Called at the exact moment the widget is allocated in memory.
-  /// It uses an internal "callable" type, to avoid any @overrides in subclasses.
-  /// This method should be internal and is required to define the
-  /// lifetime cycle of the subclass.
-  // @protected
-  @mustCallSuper
+  Future<void>? _starting;
+
+  /// True until an asynchronous onInit completes.
+  bool get isInitializing => _starting != null;
+
+  /// Begin initialization once. Synchronous callers can use the instance
+  /// immediately. Use [onStartAsync] to join an asynchronous initialization.
   @nonVirtual
   void onStart() {
-    // _checkIfAlreadyConfigured();
-    if (_initialized) return;
+    if (isClosed) throw StateError('Cannot restart a closed $runtimeType');
+    if (_initialized || _starting != null) return;
     final result = onInit();
-    _initialized = true;
     if (result is Future<void>) {
-      unawaited(result.then((_) => _scheduleReady()));
+      _starting = result.then((_) {
+        if (!isClosed) {
+          _initialized = true;
+          _scheduleReady();
+        }
+      }).whenComplete(() => _starting = null);
     } else {
+      _initialized = true;
       _scheduleReady();
     }
   }
 
-  /// Async version of [onStart] that awaits [onInit] if it returns a Future.
-  /// Used internally by [Get.putAsync] to ensure async initialization completes.
-  @mustCallSuper
   @nonVirtual
   Future<void> onStartAsync() async {
-    if (_initialized) return;
-    await onInit();
-    _initialized = true;
-    _scheduleReady();
+    onStart();
+    await _starting;
   }
 
   bool _isClosed = false;
@@ -97,31 +123,48 @@ mixin GetLifeCycleMixin {
   /// Checks whether the controller has already been closed.
   bool get isClosed => _isClosed;
 
-  // Called when the controller is removed from memory.
-  @mustCallSuper
+  /// Detach owned resources exactly once, including when onClose throws
+  /// or an override forgets to call super. Start teardown in reverse order.
   @nonVirtual
   void onDelete() {
     if (_isClosed) return;
     _isClosed = true;
-    onClose();
+    try {
+      onClose();
+    } finally {
+      disposeOwnedResources();
+    }
   }
 
-//   void _checkIfAlreadyConfigured() {
-//     if (_initialized) {
-//       throw """You can only call configureLifeCycle once.
-// The proper place to insert it is in your class's constructor
-// that inherits GetLifeCycle.""";
-//     }
-//   }
+  /// Ticker mixins must release owned AnimationControllers before they
+  /// assert that no active ticker remains. Other owners use onDelete.
+  @protected
+  @nonVirtual
+  void disposeOwnedResources() {
+    if (_draining || !isClosed) return;
+    _draining = true;
+    final tasks = _tasks;
+    if (tasks == null) {
+      _done?.complete();
+      return;
+    }
+    final done = _done ??= Completer<void>();
+    _tasks = null;
+    final pending = tasks.reversed.map((task) {
+      return Future<void>.sync(task).catchError((Object e, StackTrace trace) {
+        FlutterError.reportError(FlutterErrorDetails(
+          exception: e,
+          stack: trace,
+          library: 'get',
+          context: ErrorDescription('while closing $runtimeType'),
+        ));
+      });
+    });
+    done.complete(Future.wait(pending).then<void>((_) {}));
+  }
 }
 
-/// Allow track difference between GetxServices and GetxControllers
 mixin GetxServiceMixin {}
 
-/// Unlike GetxController, which serves to control events on each of its pages,
-/// GetxService is not automatically disposed (nor can be removed with
-/// Get.delete()).
-/// It is ideal for situations where, once started, that service will
-/// remain in memory, such as Auth control for example. Only way to remove
-/// it is Get.reset().
+/// Protected from ordinary deletion. Use force, shutdown, or dispose the scope.
 abstract class GetxService with GetLifeCycleMixin, GetxServiceMixin {}

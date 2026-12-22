@@ -25,6 +25,10 @@ typedef ValueBuilderBuilder<T> = Widget Function(
 ///  ```
 class ValueBuilder<T> extends StatefulWidget {
   final T initialValue;
+
+  /// Release the current ChangeNotifier or StreamController on unmount.
+  /// Set to false for a value owned by the caller.
+  final bool autoDispose;
   final ValueBuilderBuilder<T> builder;
   final void Function()? onDispose;
   final void Function(T)? onUpdate;
@@ -32,6 +36,7 @@ class ValueBuilder<T> extends StatefulWidget {
   const ValueBuilder({
     super.key,
     required this.initialValue,
+    this.autoDispose = true,
     this.onDispose,
     this.onUpdate,
     required this.builder,
@@ -65,6 +70,7 @@ class ValueBuilderState<T> extends State<ValueBuilder<T>> {
   void dispose() {
     super.dispose();
     widget.onDispose?.call();
+    if (!widget.autoDispose) return;
     if (value is ChangeNotifier) {
       (value as ChangeNotifier?)?.dispose();
     } else if (value is StreamController) {
@@ -97,28 +103,25 @@ abstract class ObxStatelessWidget extends StatelessWidget {
 mixin StatelessObserverComponent on StatelessElement {
   List<Disposer>? disposers = <Disposer>[];
 
+  late final _observer = NotifyData(disposers: disposers!, updater: getUpdate);
+  bool _queued = false;
+
   void getUpdate() {
-    // if (disposers != null && !dirty) {
-    //   markNeedsBuild();
-    // }
-    if (disposers != null) {
-      scheduleMicrotask(markNeedsBuild);
-    }
+    if (_queued || disposers == null) return;
+    _queued = true;
+    scheduleMicrotask(() {
+      _queued = false;
+      if (mounted) markNeedsBuild();
+    });
   }
 
   @override
-  Widget build() {
-    return Notifier.instance.append(
-        NotifyData(disposers: disposers!, updater: getUpdate), super.build);
-  }
+  Widget build() => Notifier.instance.append(_observer, super.build);
 
   @override
   void unmount() {
-    super.unmount();
-    for (final disposer in disposers!) {
-      disposer();
-    }
-    disposers!.clear();
+    _observer.dispose();
     disposers = null;
+    super.unmount();
   }
 }

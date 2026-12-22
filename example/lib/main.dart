@@ -2,6 +2,8 @@ import 'package:flutter/material.dart';
 import 'package:get/get.dart';
 import 'package:go_router/go_router.dart';
 
+import 'lifecycle_lab.dart';
+
 void main() => runApp(MaterialApp.router(routerConfig: createRouter()));
 
 GoRouter createRouter() => GoRouter(routes: [
@@ -16,6 +18,7 @@ GoRouter createRouter() => GoRouter(routes: [
           );
         },
       ),
+      GoRoute(path: '/lab', builder: (_, __) => const LifecycleLab()),
       GoRoute(
         path: '/preview',
         builder: (context, state) => Scaffold(
@@ -59,7 +62,7 @@ GoRouter createRouter() => GoRouter(routes: [
       ),
     ]);
 
-class EditorController extends GetxController with Cleanup {
+class EditorController extends GetxController {
   EditorController(this.id);
 
   final String id;
@@ -105,6 +108,10 @@ class EditorPage extends StatelessWidget {
             onPressed: () =>
                 context.go(editor.id == '1' ? '/edit/2' : '/edit/1'),
             child: const Text('Replace with another recipe'),
+          ),
+          TextButton(
+            onPressed: () => context.push('/lab'),
+            child: const Text('Try account switching'),
           ),
           if (editor.id != 'draft')
             TextButton(

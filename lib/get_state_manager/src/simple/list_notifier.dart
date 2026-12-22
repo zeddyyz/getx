@@ -23,14 +23,11 @@ class ListNotifierGroup = ListNotifier with ListNotifierGroupMixin;
 mixin ListNotifierSingleMixin on Listenable {
   List<GetStateUpdate>? _updaters = <GetStateUpdate>[];
 
-  // final int _version = 0;
-  // final int _microtaskVersion = 0;
-
   @override
   Disposer addListener(GetStateUpdate listener) {
     assert(_debugAssertNotDisposed());
     _updaters!.add(listener);
-    return () => _updaters!.remove(listener);
+    return () => _updaters?.remove(listener);
   }
 
   bool containsListener(GetStateUpdate listener) {
@@ -60,18 +57,16 @@ mixin ListNotifierSingleMixin on Listenable {
   }
 
   void _notifyUpdate() {
-    // if (_microtaskVersion == _version) {
-    //   _microtaskVersion++;
-    //   scheduleMicrotask(() {
-    //     _version++;
-    //     _microtaskVersion = _version;
-    final list = _updaters?.toList() ?? [];
-
-    for (var element in list) {
-      element();
+    final listeners = _updaters;
+    if (listeners == null || listeners.isEmpty) return;
+    if (listeners.length == 1) {
+      listeners.first();
+      return;
     }
-    //   });
-    // }
+    // Preserve snapshot semantics if an observer detaches during a callback.
+    for (final listener in listeners.toList(growable: false)) {
+      listener();
+    }
   }
 
   bool get isDisposed => _updaters == null;
@@ -99,7 +94,7 @@ mixin ListNotifierSingleMixin on Listenable {
   }
 }
 
-mixin ListNotifierGroupMixin on Listenable {
+mixin ListNotifierGroupMixin on ListNotifierSingleMixin {
   HashMap<Object?, ListNotifierSingleMixin>? _updatersGroupIds =
       HashMap<Object?, ListNotifierSingleMixin>();
 
@@ -111,7 +106,7 @@ mixin ListNotifierGroupMixin on Listenable {
 
   @protected
   void notifyGroupChildrens(Object id) {
-    assert(_debugAssertNotDisposed());
+    assert(_debugAssertGroupNotDisposed());
     Notifier.instance.read(_updatersGroupIds![id]!);
   }
 
@@ -121,11 +116,11 @@ mixin ListNotifierGroupMixin on Listenable {
 
   @protected
   void refreshGroup(Object id) {
-    assert(_debugAssertNotDisposed());
+    assert(_debugAssertGroupNotDisposed());
     _notifyGroupUpdate(id);
   }
 
-  bool _debugAssertNotDisposed() {
+  bool _debugAssertGroupNotDisposed() {
     assert(() {
       if (_updatersGroupIds == null) {
         throw FlutterError('''A $runtimeType was used after being disposed.\n
@@ -137,22 +132,32 @@ mixin ListNotifierGroupMixin on Listenable {
   }
 
   void removeListenerId(Object id, VoidCallback listener) {
-    assert(_debugAssertNotDisposed());
-    if (_updatersGroupIds!.containsKey(id)) {
-      _updatersGroupIds![id]!.removeListener(listener);
-    }
+    assert(_debugAssertGroupNotDisposed());
+    final group = _updatersGroupIds![id];
+    if (group == null) return;
+    group.removeListener(listener);
+    if (group.listenersLength == 0) _updatersGroupIds!.remove(id);
   }
 
+  @override
   @mustCallSuper
   void dispose() {
-    assert(_debugAssertNotDisposed());
+    assert(_debugAssertGroupNotDisposed());
     _updatersGroupIds?.forEach((key, value) => value.dispose());
     _updatersGroupIds = null;
+    super.dispose();
   }
 
   Disposer addListenerId(Object? key, GetStateUpdate listener) {
-    _updatersGroupIds![key] ??= ListNotifierSingle();
-    return _updatersGroupIds![key]!.addListener(listener);
+    final group = _updatersGroupIds![key] ??= ListNotifierSingle();
+    final detach = group.addListener(listener);
+    return () {
+      detach();
+      if (identical(_updatersGroupIds?[key], group) &&
+          group.listenersLength == 0) {
+        _updatersGroupIds!.remove(key);
+      }
+    };
   }
 
   /// To dispose an [id] from future updates(), this ids are registered
@@ -167,42 +172,76 @@ mixin ListNotifierGroupMixin on Listenable {
 class Notifier {
   Notifier._();
 
-  static Notifier? _instance;
-  static Notifier get instance => _instance ??= Notifier._();
+  static final instance = Notifier._();
+  NotifyData? _observer;
+  Set<ListNotifierSingleMixin>? _reads;
 
-  NotifyData? _notifyData;
+  void add(VoidCallback listener) => _observer?.disposers.add(listener);
 
-  void add(VoidCallback listener) {
-    _notifyData?.disposers.add(listener);
-  }
+  void read(ListNotifierSingleMixin source) => _reads?.add(source);
 
-  void read(ListNotifierSingleMixin updaters) {
-    final listener = _notifyData?.updater;
-    if (listener != null && !updaters.containsListener(listener)) {
-      updaters.addListener(listener);
-      add(() => updaters.removeListener(listener));
+  /// Commit subscriptions only after a successful build. Restoring both
+  /// pointers also protects an outer observer when a nested builder throws.
+  T append<T>(NotifyData data, T Function() builder,
+      {ListNotifierSingleMixin? alreadyListeningTo}) {
+    final parent = _observer;
+    final parentReads = _reads;
+    final reads = Set<ListNotifierSingleMixin>.identity();
+    _observer = data;
+    _reads = reads;
+    try {
+      final result = builder();
+      if (reads.isEmpty &&
+          data.disposers.isEmpty &&
+          !data._observed &&
+          data.throwException) {
+        throw const ObxError();
+      }
+      if (alreadyListeningTo != null) reads.remove(alreadyListeningTo);
+      data._sync(reads);
+      return result;
+    } finally {
+      _observer = parent;
+      _reads = parentReads;
     }
-  }
-
-  T append<T>(NotifyData data, T Function() builder) {
-    _notifyData = data;
-    final result = builder();
-    if (data.disposers.isEmpty && data.throwException) {
-      throw const ObxError();
-    }
-    _notifyData = null;
-    return result;
   }
 }
 
 class NotifyData {
-  const NotifyData(
+  NotifyData(
       {required this.updater,
       required this.disposers,
       this.throwException = true});
   final GetStateUpdate updater;
   final List<VoidCallback> disposers;
   final bool throwException;
+  bool _observed = false;
+  // Rx equality and hash codes depend on the current value. Track identity.
+  final _sources = Map<ListNotifierSingleMixin, Disposer>.identity();
+
+  void _sync(Set<ListNotifierSingleMixin> reads) {
+    _observed = true;
+    _sources.removeWhere((source, detach) {
+      if (reads.contains(source)) return false;
+      detach();
+      return true;
+    });
+    for (final source in reads) {
+      _sources.putIfAbsent(source, () => source.addListener(updater));
+    }
+  }
+
+  void dispose() {
+    for (final detach in _sources.values) {
+      detach();
+    }
+    _sources.clear();
+    for (final dispose in disposers) {
+      dispose();
+    }
+    disposers.clear();
+    _observed = false;
+  }
 }
 
 class ObxError {

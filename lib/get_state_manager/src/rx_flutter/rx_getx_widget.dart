@@ -1,8 +1,8 @@
 import 'package:flutter/foundation.dart';
 import 'package:flutter/widgets.dart';
 
-import '../../../get_core/get_core.dart';
-import '../../../get_instance/src/extension_instance.dart';
+import '../../../get_instance/src/widget_controller.dart';
+import 'rx_ticket_provider_mixin.dart';
 import '../../../get_instance/src/lifecycle.dart';
 import '../simple/list_notifier.dart';
 
@@ -19,6 +19,7 @@ class GetX<T extends GetLifeCycleMixin> extends StatefulWidget {
       didChangeDependencies;
   final void Function(GetX oldWidget, GetXState<T> state)? didUpdateWidget;
   final T? init;
+  final T Function()? _factory;
   final String? tag;
 
   const GetX({
@@ -34,8 +35,22 @@ class GetX<T extends GetLifeCycleMixin> extends StatefulWidget {
     this.didChangeDependencies,
     this.didUpdateWidget,
     this.init,
-    // this.streamController
-  });
+  }) : _factory = null;
+
+  /// A fresh, locally owned reactive controller for this widget.
+  const GetX.create(T Function() create,
+      {super.key,
+      required this.builder,
+      this.initState,
+      this.dispose,
+      this.didChangeDependencies,
+      this.didUpdateWidget})
+      : _factory = create,
+        init = null,
+        global = false,
+        tag = null,
+        autoRemove = true,
+        assignId = false;
 
   @override
   StatefulElement createElement() => StatefulElement(this);
@@ -58,33 +73,23 @@ class GetX<T extends GetLifeCycleMixin> extends StatefulWidget {
 
 class GetXState<T extends GetLifeCycleMixin> extends State<GetX<T>> {
   T? controller;
-  bool? _isCreator = false;
+  late WidgetController<T> _handle;
+  late final _observer = NotifyData(disposers: disposers, updater: _update);
+
+  void _attach() {
+    _handle = WidgetController<T>(
+        global: widget.global,
+        tag: widget.tag,
+        factory: widget._factory ??
+            (widget.init == null ? null : () => widget.init!));
+    controller = _handle.value;
+    widget.initState?.call(this);
+  }
 
   @override
   void initState() {
-    // var isPrepared = Get.isPrepared<T>(tag: widget.tag);
-    final isRegistered = Get.isRegistered<T>(tag: widget.tag);
-
-    if (widget.global) {
-      if (isRegistered) {
-        _isCreator = Get.isPrepared<T>(tag: widget.tag);
-        controller = Get.find<T>(tag: widget.tag);
-      } else {
-        controller = widget.init;
-        _isCreator = true;
-        Get.put<T>(controller!, tag: widget.tag);
-      }
-    } else {
-      controller = widget.init;
-      _isCreator = true;
-      controller?.onStart();
-    }
-    widget.initState?.call(this);
-    if (widget.global && Get.smartManagement == SmartManagement.onlyBuilder) {
-      controller?.onStart();
-    }
-
     super.initState();
+    _attach();
   }
 
   @override
@@ -98,28 +103,23 @@ class GetXState<T extends GetLifeCycleMixin> extends State<GetX<T>> {
   @override
   void didUpdateWidget(GetX oldWidget) {
     super.didUpdateWidget(oldWidget as GetX<T>);
+    if (oldWidget.tag != widget.tag || oldWidget.global != widget.global) {
+      _detach(oldWidget);
+      _attach();
+    }
     widget.didUpdateWidget?.call(oldWidget, this);
+  }
+
+  void _detach(GetX<T> config) {
+    config.dispose?.call(this);
+    _observer.dispose();
+    _handle.release(autoRemove: config.autoRemove, assignId: config.assignId);
+    controller = null;
   }
 
   @override
   void dispose() {
-    if (widget.dispose != null) widget.dispose!(this);
-    for (final disposer in disposers) {
-      disposer();
-    }
-
-    disposers.clear();
-
-    if (widget.autoRemove && (_isCreator! || widget.assignId)) {
-      if (!widget.global) {
-        controller?.onDelete();
-      } else if (Get.isRegistered<T>(tag: widget.tag)) {
-        Get.delete<T>(tag: widget.tag);
-      }
-    }
-
-    controller = null;
-    _isCreator = null;
+    _detach(widget);
     super.dispose();
   }
 
@@ -132,9 +132,11 @@ class GetXState<T extends GetLifeCycleMixin> extends State<GetX<T>> {
   final disposers = <Disposer>[];
 
   @override
-  Widget build(BuildContext context) => Notifier.instance.append(
-      NotifyData(disposers: disposers, updater: _update),
-      () => widget.builder(controller!));
+  Widget build(BuildContext context) {
+    syncTickerMode(controller, context);
+    return Notifier.instance
+        .append(_observer, () => widget.builder(controller!));
+  }
 
   @override
   void debugFillProperties(DiagnosticPropertiesBuilder properties) {

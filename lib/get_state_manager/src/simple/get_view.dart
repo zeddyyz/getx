@@ -1,7 +1,7 @@
 import 'package:flutter/widgets.dart';
 
-import '../../../get_utils/src/extensions/event_loop_extensions.dart';
 import '../../../instance_manager.dart';
+import '../rx_flutter/rx_ticket_provider_mixin.dart';
 import 'get_state.dart';
 import 'get_widget_cache.dart';
 
@@ -42,12 +42,8 @@ abstract class GetView<T> extends StatelessWidget {
   Widget build(BuildContext context);
 }
 
-/// GetWidget is a great way of quickly access your individual Controller
-/// without having to call `Get.find<AwesomeController>()` yourself.
-/// Get save you controller on cache, so, you can to use Get.create() safely
-/// GetWidget is perfect to multiples instance of a same controller. Each
-/// GetWidget will have your own controller, and will be call events as `onInit`
-/// and `onClose` when the controller get in/get out on memory.
+/// Caches one controller per mounted element. Spawned instances close on
+/// unmount or tag change. Registered singletons stay with their owner.
 abstract class GetWidget<S extends GetLifeCycleMixin> extends GetWidgetCache {
   const GetWidget({super.key});
 
@@ -68,43 +64,47 @@ abstract class GetWidget<S extends GetLifeCycleMixin> extends GetWidgetCache {
 }
 
 class _GetCache<S extends GetLifeCycleMixin> extends WidgetCache<GetWidget<S>> {
-  S? _controller;
-  bool _isCreator = false;
-  InstanceInfo? info;
+  late S _controller;
+  bool _owns = false;
+
+  void _resolve() {
+    final tag = widget!.tag;
+    _owns = Get.getInstanceInfo<S>(tag: tag).isCreate;
+    _controller = Get.find<S>(tag: tag);
+    GetWidget._cache[widget!] = _controller;
+  }
+
   @override
   void onInit() {
-    info = Get.getInstanceInfo<S>(tag: widget!.tag);
-
-    _isCreator = info!.isPrepared && info!.isCreate;
-
-    if (info!.isRegistered) {
-      _controller = Get.find<S>(tag: widget!.tag);
-    }
-
-    GetWidget._cache[widget!] = _controller;
-
     super.onInit();
+    _resolve();
+  }
+
+  @override
+  void didUpdateWidget(GetWidget<S> oldWidget) {
+    if (oldWidget.tag != widget!.tag) {
+      if (_owns) _controller.onDelete();
+      _resolve();
+    } else {
+      GetWidget._cache[widget!] = _controller;
+    }
   }
 
   @override
   void onClose() {
-    if (_isCreator) {
-      Get.asap(() {
-        widget!.controller.onDelete();
-        Get.log('"${widget!.controller.runtimeType}" onClose() called');
-        Get.log('"${widget!.controller.runtimeType}" deleted from memory');
-        // GetWidget._cache[widget!] = null;
-      });
-    }
-    info = null;
+    if (_owns) _controller.onDelete();
     super.onClose();
   }
 
   @override
   Widget build(BuildContext context) {
-    return Binder(
-      init: () => _controller,
-      child: widget!.build(context),
-    );
+    syncTickerMode(_controller, context);
+    GetWidget._cache[widget!] = _controller;
+    return Binder<S>(
+        key: ObjectKey(_controller),
+        global: false,
+        autoRemove: false,
+        init: () => _controller,
+        child: widget!.build(context));
   }
 }

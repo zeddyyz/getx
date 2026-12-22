@@ -1,629 +1,491 @@
 import 'dart:async';
 
-import 'package:flutter/material.dart';
+import 'package:flutter/widgets.dart';
 
 import '../../get_core/get_core.dart';
 import 'lifecycle.dart';
 
+typedef InstanceBuilderCallback<S> = S Function();
+typedef InstanceCreateBuilderCallback<S> = S Function(BuildContext context);
+typedef _Key = (Type, String?);
+
 class InstanceInfo {
   final bool? isPermanent;
   final bool? isSingleton;
-  bool get isCreate => !isSingleton!;
+  bool get isCreate => isSingleton == false;
   final bool isRegistered;
   final bool isPrepared;
   final bool? isInit;
+  final bool isStarting;
   const InstanceInfo({
     required this.isPermanent,
     required this.isSingleton,
     required this.isRegistered,
     required this.isPrepared,
     required this.isInit,
+    this.isStarting = false,
   });
 
   @override
-  String toString() {
-    return 'InstanceInfo(isPermanent: $isPermanent, isSingleton: $isSingleton, isRegistered: $isRegistered, isPrepared: $isPrepared, isInit: $isInit)';
+  String toString() =>
+      'InstanceInfo(isPermanent: $isPermanent, isSingleton: $isSingleton, '
+      'isRegistered: $isRegistered, isPrepared: $isPrepared, '
+      'isInit: $isInit, isStarting: $isStarting)';
+}
+
+/// An independent ownership boundary, e.g. one signed-in account.
+/// Use the returned scope for lookups. The global registry is unaffected.
+class GetScope extends GetInterface {
+  GetScope._();
+  Future<void>? _closing;
+  bool get isClosed => _closing != null;
+
+  /// Stop accepting registrations and close owned objects in reverse order.
+  Future<void> dispose() {
+    if (_closing != null) return _closing!;
+    final done = Completer<void>();
+    _closing = done.future;
+    done.complete(shutdown());
+    return done.future;
   }
 }
 
+class _Entry {
+  _Entry(
+      {this.factory,
+      this.permanent = false,
+      this.fenix = false,
+      this.singleton = true});
+
+  final Object? Function()? factory;
+  final bool permanent;
+  final bool fenix;
+  final bool singleton;
+  Object? value;
+  bool ready = false;
+  bool syncAccess = false;
+  bool building = false;
+  bool dirty = false;
+  Future<Object?>? pending;
+  _Startup? startup;
+
+  _Entry fresh() =>
+      _Entry(factory: factory, permanent: permanent, fenix: fenix);
+}
+
+// A zone records which startup is requesting a dependency. Following active
+// waits also detects cycles between services started by independent callers.
+// Detach completed entries because streams may retain their creation zone.
+class _Startup {
+  _Startup(this.entry);
+  _Entry? entry;
+  final waiting = <_Startup>{};
+
+  bool dependsOn(_Entry target, Set<_Startup> visited) {
+    if (!visited.add(this)) return false;
+    return identical(entry, target) ||
+        waiting.any((child) => child.dependsOn(target, visited));
+  }
+
+  void finish() {
+    entry = null;
+    waiting.clear();
+  }
+}
+
+class _Registry {
+  final entries = <_Key, _Entry>{};
+  final waiters = <_Key, Set<Completer<void>>>{};
+  bool closing = false;
+
+  void register(_Key key, _Entry entry) {
+    entries[key] = entry;
+    for (final waiter in waiters.remove(key) ?? const <Completer<void>>{}) {
+      waiter.complete();
+    }
+  }
+
+  void cancelWaits() {
+    for (final group in waiters.values) {
+      for (final waiter in group) {
+        waiter.completeError(StateError('Registry closed during lookup'));
+      }
+    }
+    waiters.clear();
+  }
+}
+
+final _registries = Expando<_Registry>();
+final _pathKey = Object();
+
+void _close(Object? value) {
+  if (value is GetLifeCycleMixin) value.onDelete();
+}
+
 extension ResetInstance on GetInterface {
-  /// Clears all registered instances (and/or tags).
-  /// Even the persistent ones.
-  /// This should be used at the end or tearDown of unit tests.
-  ///
-  /// `clearFactory` clears the callbacks registered by [lazyPut]
-  /// `clearRouteBindings` clears Instances associated with routes.
-  ///
+  /// Start cleanup synchronously. Use [Inst.shutdown] to await disposal.
   bool resetInstance({bool clearRouteBindings = true}) {
-    Inst._singl.clear();
+    final registry = _registries[this];
+    if (registry == null) return true;
+    final entries = registry.entries.values.toList().reversed;
+    registry.entries.clear();
+    registry.cancelWaits();
+    Object? failure;
+    StackTrace? trace;
+    for (final entry in entries) {
+      try {
+        _close(entry.value);
+      } catch (e, stack) {
+        failure ??= e;
+        trace ??= stack;
+      }
+    }
+    if (failure != null) Error.throwWithStackTrace(failure, trace!);
     return true;
   }
 }
 
 extension Inst on GetInterface {
+  _Registry get _registry => _registries[this] ??= _Registry();
+  Map<_Key, _Entry> get _entries => _registry.entries;
+
+  GetScope scope() => GetScope._()..smartManagement = smartManagement;
   T call<T>() => find<T>();
 
-  /// Holds references to every registered Instance when using
-  /// `Get.put()`
-  static final Map<String, _InstanceBuilderFactory> _singl = {};
+  void _checkOpen() {
+    final owner = this;
+    if (_registry.closing || (owner is GetScope && owner.isClosed)) {
+      throw StateError('Cannot register dependencies in a closed scope.');
+    }
+  }
 
-  /// Holds a reference to every registered callback when using
-  /// `Get.lazyPut()`
-  // static final Map<String, _Lazy> _factory = {};
+  // Raw string keys are a legacy internal API. Reject ambiguous keys rather
+  // than accidentally disposing a different registration.
+  _Key _key<S>(String? tag, String? legacy) {
+    if (legacy == null) return (S, tag);
+    final matches =
+        _entries.keys.where((k) => k.$1.toString() + (k.$2 ?? '') == legacy);
+    if (matches.length > 1) throw StateError('Ambiguous registry key $legacy');
+    return matches.firstOrNull ?? (Never, legacy);
+  }
 
-  // void injector<S>(
-  //   InjectorBuilderCallback<S> fn, {
-  //   String? tag,
-  //   bool fenix = false,
-  //   //  bool permanent = false,
-  // }) {
-  //   lazyPut(
-  //     () => fn(this),
-  //     tag: tag,
-  //     fenix: fenix,
-  //     // permanent: permanent,
-  //   );
-  // }
+  _Entry _register(_Key key, _Entry Function() create) {
+    _checkOpen();
+    final old = _entries[key];
+    if (old != null && !old.dirty) return old;
+    final entry = create();
+    _registry.register(key, entry);
+    _close(old?.value);
+    return entry;
+  }
 
-  S put<S>(
-    S dependency, {
-    String? tag,
-    bool permanent = false,
-  }) {
-    _insert(
-        isSingleton: true,
-        name: tag,
-        permanent: permanent,
-        builder: (() => dependency));
+  S put<S>(S dependency, {String? tag, bool permanent = false}) {
+    _register((S, tag), () => _Entry(permanent: permanent)..value = dependency);
     return find<S>(tag: tag);
   }
 
-  /// Async version of [put] that awaits the [onInit] lifecycle method.
-  ///
-  /// Use this when your controller has an async [onInit] method that needs
-  /// to complete before the controller is ready to use.
-  ///
-  /// Example:
-  /// ```dart
-  /// class MyController extends GetxController {
-  ///   late final Data data;
-  ///
-  ///   @override
-  ///   Future<void> onInit() async {
-  ///     super.onInit();
-  ///     data = await fetchData();
-  ///   }
-  /// }
-  ///
-  /// // Usage:
-  /// final controller = await Get.putAsync(MyController());
-  /// print(controller.data); // Data is ready
-  /// ```
-  Future<S> putAsync<S>(
-    S dependency, {
-    String? tag,
-    bool permanent = false,
-  }) async {
-    _insert(
-        isSingleton: true,
-        name: tag,
-        permanent: permanent,
-        builder: (() => dependency));
-    return _findAsync<S>(tag: tag);
+  S putOrFind<S>(InstanceBuilderCallback<S> dep, {String? tag}) {
+    if (!isRegistered<S>(tag: tag)) lazyPut<S>(dep, tag: tag, fenix: false);
+    return find<S>(tag: tag);
   }
 
-  /// Creates a new Instance<S> lazily from the `<S>builder()` callback.
-  ///
-  /// The first time you call `Get.find()`, the `builder()` callback will create
-  /// the Instance and persisted as a Singleton (like you would
-  /// use `Get.put()`).
-  ///
-  /// Using `Get.smartManagement` as [SmartManagement.keepFactory] has
-  /// the same outcome as using `fenix:true` :
-  /// The internal register of `builder()` will remain in memory to recreate
-  /// the Instance if the Instance has been removed with `Get.delete()`.
-  /// Therefore, future calls to `Get.find()` will return the same Instance.
-  ///
-  /// If you need to make use of GetxController's life-cycle
-  /// (`onInit(), onStart(), onClose()`) [fenix] is a great choice to mix with
-  /// `GetBuilder()` and `GetX()` widgets, and/or `GetMaterialApp` Navigation.
-  ///
-  /// You could use `Get.lazyPut(fenix:true)` in your app's `main()` instead
-  /// of `Bindings()` for each `GetPage`.
-  /// And the memory management will be similar.
-  ///
-  /// Subsequent calls to `Get.lazyPut()` with the same parameters
-  /// (<[S]> and optionally [tag] will **not** override the original).
-  void lazyPut<S>(
-    InstanceBuilderCallback<S> builder, {
-    String? tag,
-    bool? fenix,
-    bool permanent = false,
-  }) {
-    _insert(
-      isSingleton: true,
-      name: tag,
-      permanent: permanent,
-      builder: builder,
-      fenix: fenix ?? Get.smartManagement == SmartManagement.keepFactory,
-    );
-  }
+  /// Register an existing object and await its onInit, sharing pending work.
+  Future<S> putAsync<S>(S dependency, {String? tag, bool permanent = false}) =>
+      ensureAsync<S>(() => dependency, tag: tag, permanent: permanent);
 
-  /// Creates a new Class Instance [S] from the builder callback[S].
-  /// Every time [find]<[S]>() is used, it calls the builder method to generate
-  /// a new Instance [S].
-  /// It also registers each `instance.onClose()` with the current
-  /// Route `Get.reference` to keep the lifecycle active.
-  /// Is important to know that the instances created are only stored per Route.
-  /// So, if you call `Get.delete<T>()` the "instance factory" used in this
-  /// method (`Get.spawn<T>()`) will be removed, but NOT the instances
-  /// already created by it.
-  ///
-  /// Example:
-  ///
-  /// ```Get.spawn(() => Repl());
-  /// Repl a = find();
-  /// Repl b = find();
-  /// print(a==b); (false)```
-  void spawn<S>(
-    InstanceBuilderCallback<S> builder, {
-    String? tag,
-    bool permanent = true,
-  }) {
-    _insert(
-      isSingleton: false,
-      name: tag,
-      builder: builder,
-      permanent: permanent,
-    );
-  }
-
-  /// Injects the Instance [S] builder into the `_singleton` HashMap.
-  void _insert<S>({
-    bool? isSingleton,
-    String? name,
-    bool permanent = false,
-    required InstanceBuilderCallback<S> builder,
-    bool fenix = false,
-  }) {
-    final key = _getKey(S, name);
-
-    _InstanceBuilderFactory<S>? dep;
-    if (_singl.containsKey(key)) {
-      final newDep = _singl[key];
-      if (newDep == null || !newDep.isDirty) {
-        return;
-      } else {
-        dep = newDep as _InstanceBuilderFactory<S>;
-      }
+  /// Invoke the factory only if no registration exists. Failed attempts
+  /// close the partial object and free the key for retry.
+  Future<S> ensureAsync<S>(FutureOr<S> Function() create,
+      {String? tag, bool permanent = false}) {
+    try {
+      final key = (S, tag);
+      final entry = _register(key, () => _Entry(permanent: permanent));
+      return _resolveAsync<S>(key, entry, create);
+    } catch (error, stack) {
+      return Future.error(error, stack);
     }
-    _singl[key] = _InstanceBuilderFactory<S>(
-      isSingleton: isSingleton,
-      builderFunc: builder,
-      permanent: permanent,
-      isInit: false,
-      fenix: fenix,
-      tag: name,
-      lateRemove: dep,
-    );
   }
 
-  /// Initializes the dependencies for a Class Instance [S] (or tag),
-  /// If its a Controller, it starts the lifecycle process.
-  /// Optionally associating the current Route to the lifetime of the instance,
-  /// if `Get.smartManagement` is marked as [SmartManagement.full] or
-  /// [SmartManagement.keepFactory]
-  /// Only flags `isInit` if it's using `Get.create()`
-  /// (not for Singletons access).
-  /// Returns the instance if not initialized, required for Get.create() to
-  /// work properly.
-  S? _initDependencies<S>({String? name}) {
-    final key = _getKey(S, name);
-    final isInit = _singl[key]!.isInit;
-    S? i;
-    if (!isInit) {
-      final isSingleton = _singl[key]?.isSingleton ?? false;
-      if (isSingleton) {
-        _singl[key]!.isInit = true;
-      }
-      i = _startController<S>(tag: name);
-    }
-    return i;
+  void lazyPut<S>(InstanceBuilderCallback<S> builder,
+      {String? tag, bool? fenix, bool permanent = false}) {
+    _register(
+        (S, tag),
+        () => _Entry(
+            factory: builder,
+            permanent: permanent,
+            fenix: fenix ?? smartManagement == SmartManagement.keepFactory));
   }
 
-  /// Async version of [_initDependencies] that awaits the controller's [onInit].
-  Future<S?> _initDependenciesAsync<S>({String? name}) async {
-    final key = _getKey(S, name);
-    final isInit = _singl[key]!.isInit;
-    S? i;
-    if (!isInit) {
-      final isSingleton = _singl[key]?.isSingleton ?? false;
-      if (isSingleton) {
-        _singl[key]!.isInit = true;
-      }
-      i = await _startControllerAsync<S>(tag: name);
-    }
-    return i;
+  /// Each lookup creates an independent instance. The caller owns it.
+  void spawn<S>(InstanceBuilderCallback<S> builder,
+      {String? tag, bool permanent = true}) {
+    _register((S, tag),
+        () => _Entry(factory: builder, singleton: false, permanent: permanent));
   }
 
   InstanceInfo getInstanceInfo<S>({String? tag}) {
-    final build = _getDependency<S>(tag: tag);
-
+    final entry = _entries[(S, tag)];
     return InstanceInfo(
-      isPermanent: build?.permanent,
-      isSingleton: build?.isSingleton,
-      isRegistered: isRegistered<S>(tag: tag),
-      isPrepared: !(build?.isInit ?? true),
-      isInit: build?.isInit,
-    );
-  }
-
-  _InstanceBuilderFactory? _getDependency<S>({String? tag, String? key}) {
-    final newKey = key ?? _getKey(S, tag);
-
-    if (!_singl.containsKey(newKey)) {
-      Get.log('Instance "$newKey" is not registered.', isError: true);
-      return null;
-    } else {
-      return _singl[newKey];
-    }
+        isPermanent: entry?.permanent,
+        isSingleton: entry?.singleton,
+        isRegistered: entry != null,
+        isPrepared: isPrepared<S>(tag: tag),
+        isInit: entry?.ready,
+        isStarting: entry?.pending != null || entry?.building == true);
   }
 
   void markAsDirty<S>({String? tag, String? key}) {
-    final newKey = key ?? _getKey(S, tag);
-    if (_singl.containsKey(newKey)) {
-      final dep = _singl[newKey];
-      if (dep != null && !dep.permanent) {
-        dep.isDirty = true;
+    final entry = _entries[_key<S>(tag, key)];
+    if (entry != null && !entry.permanent) entry.dirty = true;
+  }
+
+  bool isRegistered<S>({String? tag}) => _entries.containsKey((S, tag));
+
+  bool isPrepared<S>({String? tag}) {
+    final entry = _entries[(S, tag)];
+    return entry != null &&
+        !entry.ready &&
+        entry.pending == null &&
+        !entry.building;
+  }
+
+  bool isReady<S>({String? tag}) => _entries[(S, tag)]?.ready ?? false;
+
+  /// Capture registration identity so an outgoing widget cannot delete a
+  /// replacement installed with the same tag during a transition.
+  VoidCallback removalFor<S>({String? tag}) {
+    final key = (S, tag);
+    final original = _entries[key];
+    return () {
+      if (original != null && identical(_entries[key], original)) {
+        _delete(key, force: false);
       }
-    }
+    };
   }
 
-  /// Initializes the controller
-  S _startController<S>({String? tag}) {
-    final key = _getKey(S, tag);
-    final i = _singl[key]!.getDependency() as S;
-    if (i is GetLifeCycleMixin) {
-      i.onStart();
-      if (tag == null) {
-        Get.log('Instance "$S" has been initialized');
-      } else {
-        Get.log('Instance "$S" with tag "$tag" has been initialized');
-      }
-    }
-    return i;
-  }
-
-  /// Async version of [_startController] that awaits [onInit].
-  Future<S> _startControllerAsync<S>({String? tag}) async {
-    final key = _getKey(S, tag);
-    final i = _singl[key]!.getDependency() as S;
-    if (i is GetLifeCycleMixin) {
-      await i.onStartAsync();
-      if (tag == null) {
-        Get.log('Instance "$S" has been initialized');
-      } else {
-        Get.log('Instance "$S" with tag "$tag" has been initialized');
-      }
-    }
-    return i;
-  }
-
-  S putOrFind<S>(InstanceBuilderCallback<S> dep, {String? tag}) {
-    final key = _getKey(S, tag);
-
-    if (_singl.containsKey(key)) {
-      return _singl[key]!.getDependency() as S;
-    } else {
-      return put(dep(), tag: tag);
-    }
-  }
-
-  /// Finds the registered type <[S]> (or [tag])
-  /// In case of using Get.[create] to register a type <[S]> or [tag],
-  /// it will create an instance each time you call [find].
-  /// If the registered type <[S]> (or [tag]) is a Controller,
-  /// it will initialize it's lifecycle.
   S find<S>({String? tag}) {
-    final key = _getKey(S, tag);
-    if (isRegistered<S>(tag: tag)) {
-      final dep = _singl[key];
-      if (dep == null) {
-        if (tag == null) {
-          throw 'Class "$S" is not registered';
-        } else {
-          throw 'Class "$S" with tag "$tag" is not registered';
-        }
+    final key = (S, tag);
+    final entry = _entries[key];
+    if (entry == null) {
+      throw '"$S" not found. Register it with Get.put or Get.lazyPut.';
+    }
+    if (entry.ready || entry.syncAccess) return entry.value as S;
+    if (entry.pending != null) {
+      throw StateError('$key is starting. Await findAsync<$S>().');
+    }
+    if (entry.building) {
+      throw StateError('Circular dependency while resolving $key');
+    }
+    entry.building = true;
+    Object? instance;
+    try {
+      instance = entry.factory == null ? entry.value : entry.factory!();
+      if (entry.singleton) entry.value = instance;
+      if (instance is GetLifeCycleMixin) {
+        if (instance.isClosed) throw StateError('$key was already closed');
+        instance.onStart();
       }
-
-      /// although dirty solution, the lifecycle starts inside
-      /// `initDependencies`, so we have to return the instance from there
-      /// to make it compatible with `Get.create()`.
-      final i = _initDependencies<S>(name: tag);
-      return i ?? dep.getDependency() as S;
-    } else {
-      // ignore: lines_longer_than_80_chars
-      throw '"$S" not found. You need to call "Get.put($S())" or "Get.lazyPut(()=>$S())"';
+      if (_entries[key] != entry) {
+        throw StateError('$key removed during startup');
+      }
+      if (entry.singleton &&
+          instance is GetLifeCycleMixin &&
+          instance.isInitializing) {
+        // Preserve immediate access for legacy synchronous put/find callers.
+        // Async readers still join the original onInit and see its failure.
+        entry.building = false;
+        final started = instance as S;
+        unawaited(_resolveAsync<S>(key, entry, () => started));
+        entry.syncAccess = true;
+      } else {
+        entry.ready = entry.singleton;
+      }
+      return instance as S;
+    } catch (_) {
+      if (entry.singleton && _entries[key] == entry) _entries.remove(key);
+      _close(instance);
+      rethrow;
+    } finally {
+      entry.building = false;
     }
   }
 
-  /// Async version of [find] that awaits the controller's [onInit] lifecycle.
-  /// Used internally by [putAsync].
-  Future<S> _findAsync<S>({String? tag}) async {
-    final key = _getKey(S, tag);
-    if (isRegistered<S>(tag: tag)) {
-      final dep = _singl[key];
-      if (dep == null) {
-        if (tag == null) {
-          throw 'Class "$S" is not registered';
-        } else {
-          throw 'Class "$S" with tag "$tag" is not registered';
-        }
-      }
-
-      final i = await _initDependenciesAsync<S>(name: tag);
-      return i ?? dep.getDependency() as S;
-    } else {
-      // ignore: lines_longer_than_80_chars
-      throw '"$S" not found. You need to call "Get.putAsync($S())" or "Get.lazyPut(()=>$S())"';
-    }
-  }
-
-  /// The findOrNull method will return the instance if it is registered;
-  /// otherwise, it will return null.
   S? findOrNull<S>({String? tag}) {
-    if (isRegistered<S>(tag: tag)) {
-      return find<S>(tag: tag);
+    final entry = _entries[(S, tag)];
+    if (entry == null || (entry.pending != null && !entry.syncAccess)) {
+      return null;
     }
-    return null;
+    return find<S>(tag: tag);
   }
 
-  /// Replace a parent instance of a class in dependency management
-  /// with a [child] instance
-  /// - [tag] optional, if you use a [tag] to register the Instance.
+  /// Resolve a registration without exposing a partially initialized object.
+  /// Provide a timeout to also wait for a later registration without polling.
+  Future<S> findAsync<S>({String? tag, Duration? timeout}) {
+    final key = (S, tag);
+    final entry = _entries[key];
+    if (entry == null) {
+      if (timeout == null) {
+        return Future.error(StateError('$key not registered'));
+      }
+      return _waitFor<S>(key, timeout);
+    }
+    final future = _resolveAsync<S>(key, entry, null);
+    return timeout == null ? future : future.timeout(timeout);
+  }
+
+  Future<S> _waitFor<S>(_Key key, Duration timeout) async {
+    _checkOpen();
+    final wait = Completer<void>();
+    final group = _registry.waiters.putIfAbsent(key, () => {});
+    group.add(wait);
+    try {
+      return await wait.future
+          .then((_) => findAsync<S>(tag: key.$2))
+          .timeout(timeout);
+    } finally {
+      group.remove(wait);
+      if (group.isEmpty && identical(_registry.waiters[key], group)) {
+        _registry.waiters.remove(key);
+      }
+    }
+  }
+
+  Future<S> _resolveAsync<S>(
+      _Key key, _Entry entry, FutureOr<S> Function()? create) {
+    if (entry.ready) return Future.value(entry.value as S);
+    final caller = Zone.current[_pathKey] as _Startup?;
+    final active = caller?.entry;
+    final startup = entry.startup ?? _Startup(entry);
+    if (entry.building || (active != null && startup.dependsOn(active, {}))) {
+      return Future.error(
+          StateError('Circular dependency while resolving $key'));
+    }
+    if (active != null) caller!.waiting.add(startup);
+    final pending = entry.pending;
+    if (pending != null) return pending as Future<S>;
+    final result = Completer<S>();
+    if (entry.singleton) {
+      entry.pending = result.future;
+      entry.startup = startup;
+    }
+    runZoned(() async {
+      Object? instance;
+      try {
+        final raw = entry.factory != null ? entry.factory!() : create!();
+        instance = raw is Future ? await raw : raw;
+        if (_entries[key] != entry) {
+          throw StateError('$key removed during startup');
+        }
+        if (entry.singleton) entry.value = instance;
+        if (instance is GetLifeCycleMixin) {
+          if (instance.isClosed) throw StateError('$key was already closed');
+          await instance.onStartAsync();
+        }
+        if (_entries[key] != entry ||
+            (instance is GetLifeCycleMixin && instance.isClosed)) {
+          throw StateError('$key removed during startup');
+        }
+        entry.ready = entry.singleton;
+        result.complete(instance as S);
+      } catch (e, stack) {
+        if (entry.singleton && _entries[key] == entry) _entries.remove(key);
+        try {
+          _close(instance);
+          if (instance is GetLifeCycleMixin) await instance.drained;
+        } catch (cleanupError, trace) {
+          FlutterError.reportError(
+              FlutterErrorDetails(exception: cleanupError, stack: trace));
+        } finally {
+          result.completeError(e, stack);
+        }
+      } finally {
+        startup.finish();
+        entry.startup = null;
+        entry.pending = null;
+      }
+    }, zoneValues: {_pathKey: startup});
+    return result.future;
+  }
+
   void replace<P>(P child, {String? tag}) {
-    final info = getInstanceInfo<P>(tag: tag);
-    final permanent = (info.isPermanent ?? false);
-    delete<P>(tag: tag, force: permanent);
-    put(child, tag: tag, permanent: permanent);
+    final old = _entries.remove((P, tag));
+    if (!identical(old?.value, child)) _close(old?.value);
+    put<P>(child, tag: tag, permanent: old?.permanent ?? false);
   }
 
-  /// Replaces a parent instance with a new Instance<P> lazily from the
-  /// `<P>builder()` callback.
-  /// - [tag] optional, if you use a [tag] to register the Instance.
-  /// - [fenix] optional
-  ///
-  ///  Note: if fenix is not provided it will be set to true if
-  /// the parent instance was permanent
   void lazyReplace<P>(InstanceBuilderCallback<P> builder,
       {String? tag, bool? fenix}) {
-    final info = getInstanceInfo<P>(tag: tag);
-    final permanent = (info.isPermanent ?? false);
-    delete<P>(tag: tag, force: permanent);
-    lazyPut(builder, tag: tag, fenix: fenix ?? permanent);
+    final old = _entries.remove((P, tag));
+    _close(old?.value);
+    lazyPut<P>(builder, tag: tag, fenix: fenix ?? old?.permanent ?? false);
   }
 
-  /// Generates the key based on [type] (and optionally a [name])
-  /// to register an Instance Builder in the hashmap.
-  String _getKey(Type type, String? name) {
-    return name == null ? type.toString() : type.toString() + name;
-  }
-
-  /// Delete registered Class Instance [S] (or [tag]) and, closes any open
-  /// controllers `DisposableInterface`, cleans up the memory
-  ///
-  /// /// Deletes the Instance<[S]>, cleaning the memory.
-  //  ///
-  //  /// - [tag] Optional "tag" used to register the Instance
-  //  /// - [key] For internal usage, is the processed key used to register
-  //  ///   the Instance. **don't use** it unless you know what you are doing.
-
-  /// Deletes the Instance<[S]>, cleaning the memory and closes any open
-  /// controllers (`DisposableInterface`).
-  ///
-  /// - [tag] Optional "tag" used to register the Instance
-  /// - [key] For internal usage, is the processed key used to register
-  ///   the Instance. **don't use** it unless you know what you are doing.
-  /// - [force] Will delete an Instance even if marked as `permanent`.
-  bool delete<S>({String? tag, String? key, bool force = false}) {
-    final newKey = key ?? _getKey(S, tag);
-
-    if (!_singl.containsKey(newKey)) {
-      Get.log('Instance "$newKey" already removed.', isError: true);
+  bool _delete(_Key key, {required bool force, bool reload = false}) {
+    final entry = _entries[key];
+    if (entry == null ||
+        (!force && (entry.permanent || entry.value is GetxServiceMixin))) {
       return false;
     }
-
-    final dep = _singl[newKey];
-
-    if (dep == null) return false;
-
-    final _InstanceBuilderFactory builder;
-    if (dep.isDirty) {
-      builder = dep.lateRemove ?? dep;
+    // A supplied instance cannot be recreated. Never reinsert a closed one.
+    if (reload && (entry.factory == null || !entry.singleton)) return false;
+    if (reload || entry.fenix) {
+      _entries[key] = entry.fresh();
     } else {
-      builder = dep;
+      _entries.remove(key);
     }
-
-    if (builder.permanent && !force) {
-      Get.log(
-        // ignore: lines_longer_than_80_chars
-        '"$newKey" has been marked as permanent, SmartManagement is not authorized to delete it.',
-        isError: true,
-      );
-      return false;
-    }
-    final i = builder.dependency;
-
-    if (i is GetxServiceMixin && !force) {
-      return false;
-    }
-
-    if (i is GetLifeCycleMixin) {
-      i.onDelete();
-      Get.log('"$newKey" onDelete() called');
-    }
-
-    if (builder.fenix) {
-      builder.dependency = null;
-      builder.isInit = false;
-      return true;
-    } else {
-      if (dep.lateRemove != null) {
-        dep.lateRemove = null;
-        Get.log('"$newKey" deleted from memory');
-        return false;
-      } else {
-        _singl.remove(newKey);
-        if (_singl.containsKey(newKey)) {
-          Get.log('Error removing object "$newKey"', isError: true);
-        } else {
-          Get.log('"$newKey" deleted from memory');
-        }
-        return true;
-      }
-    }
+    _close(entry.value);
+    return true;
   }
 
-  /// Delete all registered Class Instances and, closes any open
-  /// controllers `DisposableInterface`, cleans up the memory
-  ///
-  /// - [force] Will delete the Instances even if marked as `permanent`.
+  bool delete<S>({String? tag, String? key, bool force = false}) =>
+      _delete(_key<S>(tag, key), force: force);
+
   void deleteAll({bool force = false}) {
-    final keys = _singl.keys.toList();
-    for (final key in keys) {
-      delete(key: key, force: force);
+    for (final key in _entries.keys.toList().reversed) {
+      _delete(key, force: force);
     }
   }
+
+  void reload<S>({String? tag, String? key, bool force = false}) =>
+      _delete(_key<S>(tag, key), force: force, reload: true);
 
   void reloadAll({bool force = false}) {
-    _singl.forEach((key, value) {
-      if (value.permanent && !force) {
-        Get.log('Instance "$key" is permanent. Skipping reload');
-      } else {
-        value.dependency = null;
-        value.isInit = false;
-        Get.log('Instance "$key" was reloaded.');
+    for (final key in _entries.keys.toList().reversed) {
+      _delete(key, force: force, reload: true);
+    }
+  }
+
+  /// Remove all entries, including services and permanent values. Shutdown
+  /// waits for cleanup and invalidates in-flight startup before it can publish.
+  Future<void> shutdown() async {
+    final registry = _registry;
+    if (registry.closing) throw StateError('Shutdown already in progress');
+    registry.closing = true;
+    final entries = _entries.values.toList().reversed;
+    _entries.clear();
+    registry.cancelWaits();
+    try {
+      final work = <Future<void>>[];
+      for (final entry in entries) {
+        work.add(() async {
+          final instance = entry.value;
+          try {
+            _close(instance);
+          } finally {
+            if (instance is GetLifeCycleMixin) await instance.drained;
+            if (entry.pending != null) {
+              try {
+                await entry.pending;
+              } catch (_) {
+                // The original caller receives the startup failure.
+              }
+            }
+          }
+        }());
       }
-    });
-  }
-
-  void reload<S>({
-    String? tag,
-    String? key,
-    bool force = false,
-  }) {
-    final newKey = key ?? _getKey(S, tag);
-
-    final builder = _getDependency<S>(tag: tag, key: newKey);
-    if (builder == null) return;
-
-    if (builder.permanent && !force) {
-      Get.log(
-        '''Instance "$newKey" is permanent. Use [force = true] to force the restart.''',
-        isError: true,
-      );
-      return;
-    }
-
-    final i = builder.dependency;
-
-    if (i is GetxServiceMixin && !force) {
-      return;
-    }
-
-    if (i is GetLifeCycleMixin) {
-      i.onDelete();
-      Get.log('"$newKey" onDelete() called');
-    }
-
-    builder.dependency = null;
-    builder.isInit = false;
-    Get.log('Instance "$newKey" was restarted.');
-  }
-
-  /// Check if a Class Instance<[S]> (or [tag]) is registered in memory.
-  /// - [tag] is optional, if you used a [tag] to register the Instance.
-  bool isRegistered<S>({String? tag}) => _singl.containsKey(_getKey(S, tag));
-
-  /// Checks if a lazy factory callback `Get.lazyPut()` that returns an
-  /// Instance<[S]> is registered in memory.
-  /// - [tag] is optional, if you used a [tag] to register the lazy Instance.
-  bool isPrepared<S>({String? tag}) {
-    final newKey = _getKey(S, tag);
-
-    final builder = _getDependency<S>(tag: tag, key: newKey);
-    if (builder == null) {
-      return false;
-    }
-
-    if (!builder.isInit) {
-      return true;
-    }
-    return false;
-  }
-}
-
-typedef InstanceBuilderCallback<S> = S Function();
-
-typedef InstanceCreateBuilderCallback<S> = S Function(BuildContext _);
-
-/// Internal class to register instances with `Get.put<S>()`.
-class _InstanceBuilderFactory<S> {
-  /// Marks the Builder as a single instance.
-  /// For reusing [dependency] instead of [builderFunc]
-  bool? isSingleton;
-
-  /// When fenix mode is available, when a new instance is need
-  /// Instance manager will recreate a new instance of S
-  bool fenix;
-
-  /// Stores the actual object instance when [isSingleton]=true.
-  S? dependency;
-
-  /// Generates (and regenerates) the instance when [isSingleton]=false.
-  /// Usually used by factory methods
-  InstanceBuilderCallback<S> builderFunc;
-
-  /// Flag to persist the instance in memory,
-  /// without considering `Get.smartManagement`
-  bool permanent = false;
-
-  bool isInit = false;
-
-  _InstanceBuilderFactory<S>? lateRemove;
-
-  bool isDirty = false;
-
-  String? tag;
-
-  _InstanceBuilderFactory({
-    required this.isSingleton,
-    required this.builderFunc,
-    required this.permanent,
-    required this.isInit,
-    required this.fenix,
-    required this.tag,
-    required this.lateRemove,
-  });
-
-  void _showInitLog() {
-    if (tag == null) {
-      Get.log('Instance "$S" has been created');
-    } else {
-      Get.log('Instance "$S" has been created with tag "$tag"');
-    }
-  }
-
-  /// Gets the actual instance by it's [builderFunc] or the persisted instance.
-  S getDependency() {
-    if (isSingleton!) {
-      if (dependency == null) {
-        _showInitLog();
-        dependency = builderFunc();
-      }
-      return dependency!;
-    } else {
-      return builderFunc();
+      await Future.wait(work);
+    } finally {
+      registry.closing = false;
     }
   }
 }

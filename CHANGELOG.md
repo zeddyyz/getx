@@ -1,3 +1,12 @@
+## [5.1.0-dev.2]
+
+- Add isolated `Get.scope()` sessions, shared `ensureAsync` startup, `findAsync` with optional registration timeout, `isReady` and awaitable `shutdown`. Detect circular startup and roll back failed or superseded registrations.
+- Key registrations by type and tag. Keep lazy singletons with their registrar, prevent old widgets from deleting replacements, and close owned instances during reset. Reload only recreatable factories.
+- Add `GetBuilder.create`, `GetX.create` and `GetSelector`. Rebind tags, IDs and filters, refresh cached widget configuration, register bindings on mount and support borrowed `ValueBuilder` values.
+- Include cleanup helpers on all controllers and services. Track worker cancellation, support `bindStream(owner: ...)`, restore Rx resubscriptions and remove conditional observer dependencies after rebuilds.
+- Add `StateMixin.load`, refresh state and error details. Ignore stale and post-close responses. Allow scroll retries and prefetching, and forward ticker mode from Flutter.
+- Extend the GoRouter demo with account switching and overlapping reads. Keep the existing Flutter and Dart requirements.
+
 ## [5.1.0-dev.1]
 
 - Add `ControllerScope.create` and `ControllerScope.value` for widget-owned and borrowed controllers, with `readController` and `watchController` lookups.

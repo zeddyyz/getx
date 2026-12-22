@@ -31,6 +31,15 @@ class GetWidgetCacheElement extends ComponentElement {
   final WidgetCache<GetWidgetCache> cache;
 
   @override
+  void update(covariant GetWidgetCache newWidget) {
+    final old = cache._widget!;
+    super.update(newWidget);
+    cache._widget = newWidget;
+    cache.didUpdateWidget(old);
+    rebuild(force: true);
+  }
+
+  @override
   void activate() {
     super.activate();
     markNeedsBuild();
@@ -60,6 +69,9 @@ abstract class WidgetCache<T extends GetWidgetCache> {
   @protected
   @mustCallSuper
   void onClose() {}
+
+  @protected
+  void didUpdateWidget(covariant T oldWidget) {}
 
   @protected
   Widget build(BuildContext context);
