@@ -1,3 +1,9 @@
+## [5.1.0-dev.6]
+
+- Add `ref.select<T, R>` to `GetMultiController`. Filter manual updates and reactive reads by the selected result, with optional custom equality and the same tag, group ID, scope and factory options as `watch`.
+- Share manual subscriptions per controller and ID. Track each selector's conditional Rx reads independently and release unused listeners after successful builds.
+- Update the GoRouter portion calculator and add regression tests for rebuild counts, tagged controllers, selection changes and cleanup.
+
 ## [5.1.0-dev.5]
 
 - Add `GetMultiController` and `GetMultiControllerRef` for typed `watch` and `read` calls in a single builder. Each controller can have an independent tag and update ID. Reactive fields read during build also trigger updates.

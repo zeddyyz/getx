@@ -179,6 +179,13 @@ void main() {
     expect(Get.isRegistered<ServingsController>(tag: 'lunch'), isFalse);
     expect(find.text('Dry pasta: 150 g'), findsOneWidget);
 
+    // Neither selected count changed, so the builder should reuse its UI.
+    final total = tester.widget<Text>(find.text('Dry pasta: 150 g'));
+    lunch.update();
+    dinner.update();
+    await tester.pump();
+    expect(tester.widget<Text>(find.text('Dry pasta: 150 g')), same(total));
+
     await tester.tap(find.byTooltip('Add a Lunch serving'));
     await tester.pumpAndSettle();
     expect(find.text('Lunch · 2'), findsOneWidget);

@@ -4,7 +4,7 @@ A high-performance, lightweight state management and dependency injection soluti
 
 > **Migration note:** This version removes navigation (`GetMaterialApp`, `Get.to`, named routes), HTTP (`GetConnect`), animations, internationalization, `GetPlatform`, `GetResponsiveView`, context extensions, and general utilities. Use your own router. A widget can own a local controller through `ControllerScope.create`. For global registrations use `Get.delete()` at the ownership boundary. The `permanent` flag protects a registration from ordinary deletion.
 
-## Testing the lifecycle branch (5.1.0-dev.5)
+## Testing the lifecycle branch (5.1.0-dev.6)
 
 Use the `simple-state-lifecycle` Git ref and run `flutter pub get`. If this branch is already in your lockfile, run `flutter pub upgrade get` to fetch the latest commit. See the [GoRouter example](example/lib/main.dart) and [navigation tests](example/test/route_lifetime_test.dart). GoRouter is only a dependency of the example.
 
@@ -143,7 +143,7 @@ flutter run -d chrome
 
 Enter a draft, push an editor, and go back. The draft should survive. Open **Try account switching**, tap **Slow read** then **Fast read**, and check that the older response never replaces the latest revision. Switch accounts while a read is pending, then sign out. The debug console shows when each store closes.
 
-Open **Try multiple controllers** to adjust lunch and dinner independently and toggle ounces. The [portion calculator](example/lib/portion_page.dart) combines two tagged controllers calling `update()` with an observable setting in one builder. Pop the route and reopen it to start fresh.
+Open **Try multiple controllers** to adjust lunch and dinner independently and toggle ounces. The [portion calculator](example/lib/portion_page.dart) uses `ref.select` to combine the serving counts from two tagged controllers with an observable unit preference. Pop the route and reopen it to start fresh.
 
 ## Contents
 
@@ -151,6 +151,7 @@ Open **Try multiple controllers** to adjust lunch and dinner independently and t
 - [Quick Start](#quick-start)
 - [State Management](#state-management)
   - [GetMultiController](#getmulticontroller)
+    - [Filtering rebuilds with ref.select](#filtering-rebuilds-with-refselect)
   - [Reactive State Manager](#reactive-state-manager)
 - [Dependency Management](#dependency-management)
 - [Reactive Variables (.obs)](#reactive-variables-obs)
@@ -237,6 +238,39 @@ final lunch = ref.watch<ServingsController>(
 A factory creates one local instance per widget, type and tag. Its tag is private to this widget. Keep the same tag to retain the instance across rebuilds. Use `create` or `scope` on a lookup, never both.
 
 After each successful build, unused subscriptions detach. Fresh local controllers and spawned instances close when omitted or when the widget unmounts. Borrowed controllers stay with their owners. If a registry entry is replaced, the next build picks up the replacement.
+
+### Filtering rebuilds with ref.select
+
+Any matching `watch` or direct reactive read can rerun the whole builder. Use `ref.select<T, R>` when the UI only needs a particular value. It takes a function from controller `T` to result `R`, plus the same `tag`, `id`, `scope` and `create` options as `watch`. You can also let Dart infer the types by writing `ref.select((CartController c) => c.itemCount)`.
+
+```dart
+GetMultiController(
+  builder: (context, ref) {
+    final lunch = ref.select<ServingsController, int>(
+      (c) => c.count,
+      tag: 'lunch',
+    );
+    final dinner = ref.select<ServingsController, int>(
+      (c) => c.count,
+      tag: 'dinner',
+    );
+    final ounces = ref.select<UnitsController, bool>((c) => c.ounces.value);
+    final grams = (lunch + dinner) * 75;
+    return TextButton(
+      onPressed: () => ref.read<ServingsController>(tag: 'lunch').change(1),
+      child: Text(ounces ? '${(grams / 28.3495).toStringAsFixed(1)} oz' : '$grams g'),
+    );
+  },
+)
+```
+
+Each selector runs on matching `update()` calls and on changes to the Rx values it reads. If its result stays equal, that subscription skips the rebuild. For example, updating a meal's title leaves the serving count unchanged. A different count or unit reruns the entire builder. For independent parts of a page, use separate `GetMultiController` or `GetSelector` widgets.
+
+- Choose a small, immutable result such as a number, a string or a Dart record like `(c.count, c.price.value)`. Dart `==` is the default. Pass `equals: (previous, next) => ...` to customize comparison. Mutating the same list in place does not preserve a previous snapshot.
+- Keep selectors pure and inexpensive. Their reactive dependencies are tracked separately from the builder and can change even when the result stays equal. An `id` restricts manual updates only.
+- Use `select` in place of a broad `watch` for the same controller. A separate `watch`, an Rx read outside the selector, or a parent rebuild can still rerun the builder. Use `read` for event handlers.
+
+See the [rebuild-count tests](test/state_manager/get_multi_select_test.dart) and [Riverpod's selector guide](https://riverpod.dev/docs/how_to/select) for the filtering pattern.
 
 ## Reactive State Manager
 

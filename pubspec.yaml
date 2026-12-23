@@ -1,6 +1,6 @@
 name: get
 description: High performance state management and intelligent dependency injection with GetX.
-version: 5.1.0-dev.5
+version: 5.1.0-dev.6
 homepage: https://github.com/jonataslaw/getx
 
 environment:
