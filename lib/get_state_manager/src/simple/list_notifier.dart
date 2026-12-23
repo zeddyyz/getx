@@ -180,10 +180,26 @@ class Notifier {
 
   void read(ListNotifierSingleMixin source) => _reads?.add(source);
 
+  /// Lazy factories can read reactive values during initialization. Those
+  /// reads belong to the controller, not the widget resolving it.
+  T untracked<T>(T Function() action) {
+    final parent = _observer;
+    final parentReads = _reads;
+    _observer = null;
+    _reads = null;
+    try {
+      return action();
+    } finally {
+      _observer = parent;
+      _reads = parentReads;
+    }
+  }
+
   /// Commit subscriptions only after a successful build. Restoring both
   /// pointers also protects an outer observer when a nested builder throws.
   T append<T>(NotifyData data, T Function() builder,
-      {ListNotifierSingleMixin? alreadyListeningTo}) {
+      {ListNotifierSingleMixin? alreadyListeningTo,
+      Iterable<ListNotifierSingleMixin>? alreadyListeningToAll}) {
     final parent = _observer;
     final parentReads = _reads;
     final reads = Set<ListNotifierSingleMixin>.identity();
@@ -198,6 +214,7 @@ class Notifier {
         throw const ObxError();
       }
       if (alreadyListeningTo != null) reads.remove(alreadyListeningTo);
+      if (alreadyListeningToAll != null) reads.removeAll(alreadyListeningToAll);
       data._sync(reads);
       return result;
     } finally {

@@ -4,6 +4,7 @@ import 'package:get/get.dart';
 import 'package:go_router/go_router.dart';
 import 'package:simple_state_example/lifecycle_lab.dart';
 import 'package:simple_state_example/main.dart';
+import 'package:simple_state_example/portion_page.dart';
 
 EditorController editor(WidgetTester tester) =>
     tester.element(find.byType(EditorPage)).readController<EditorController>();
@@ -161,6 +162,47 @@ void main() {
     expect(find.text('Signed out'), findsOneWidget);
     router.pop();
     await tester.pumpAndSettle();
+    expect(editor(tester), same(draft));
+  });
+
+  testWidgets(
+      'multi-controller pages own independent tagged portions and units',
+      (tester) async {
+    final draft = await mount(tester);
+    await tester.tap(find.text('Try multiple controllers'));
+    await tester.pumpAndSettle();
+    final ref =
+        tester.state(find.byType(GetMultiController)) as GetMultiControllerRef;
+    final lunch = ref.read<ServingsController>(tag: 'lunch');
+    final dinner = ref.read<ServingsController>(tag: 'dinner');
+    final units = ref.read<UnitsController>();
+    expect(Get.isRegistered<ServingsController>(tag: 'lunch'), isFalse);
+    expect(find.text('Dry pasta: 150 g'), findsOneWidget);
+
+    await tester.tap(find.byTooltip('Add a Lunch serving'));
+    await tester.pumpAndSettle();
+    expect(find.text('Lunch · 2'), findsOneWidget);
+    expect(find.text('Dinner · 1'), findsOneWidget);
+    expect(find.text('Dry pasta: 225 g'), findsOneWidget);
+    await tester.tap(find.byTooltip('Remove a Dinner serving'));
+    await tester.pumpAndSettle();
+    expect(find.text('Dinner · 0'), findsOneWidget);
+    await tester.tap(find.text('Show ounces'));
+    await tester.pumpAndSettle();
+    expect(find.text('Dry pasta: 5.3 oz'), findsOneWidget);
+    expect([lunch.count, dinner.count, units.ounces.value], [2, 0, true]);
+
+    router.push('/portions');
+    await tester.pumpAndSettle();
+    expect(find.text('Dry pasta: 150 g'), findsOneWidget);
+    expect(lunch.isClosed, isFalse);
+    router.pop();
+    await tester.pumpAndSettle();
+    expect(find.text('Dry pasta: 5.3 oz'), findsOneWidget);
+    router.pop();
+    await tester.pumpAndSettle();
+    expect(
+        [lunch.isClosed, dinner.isClosed, units.isClosed], [true, true, true]);
     expect(editor(tester), same(draft));
   });
 }

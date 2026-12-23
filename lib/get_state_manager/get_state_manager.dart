@@ -9,6 +9,7 @@ export 'src/simple/get_controllers.dart';
 export 'src/simple/get_state.dart';
 export 'src/simple/get_view.dart';
 export 'src/simple/simple_builder.dart';
+export 'src/simple/get_multi_controller.dart';
 export 'src/simple/get_selector.dart';
 export 'src/simple/mixin_builder.dart';
 export 'src/simple/dependency_scope.dart';

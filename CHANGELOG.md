@@ -1,3 +1,9 @@
+## [5.1.0-dev.5]
+
+- Add `GetMultiController` and `GetMultiControllerRef` for typed `watch` and `read` calls in a single builder. Each controller can have an independent tag and update ID. Reactive fields read during build also trigger updates.
+- Support local factories, borrowed controllers, scoped registries and spawned instances. Detach stale listeners and close owned instances when a conditional watch disappears or the widget unmounts.
+- Include a GoRouter portion calculator with two tagged serving counters and an Rx unit switch. Keep the existing SDK requirements and dependencies.
+
 ## [5.1.0-dev.4]
 
 This preview combines the planned dev.3 fixes and dev.4 features.

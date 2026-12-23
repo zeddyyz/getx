@@ -3,6 +3,7 @@ import 'package:get/get.dart';
 import 'package:go_router/go_router.dart';
 
 import 'lifecycle_lab.dart';
+import 'portion_page.dart';
 
 void main() => runApp(MaterialApp.router(routerConfig: createRouter()));
 
@@ -18,6 +19,7 @@ GoRouter createRouter() => GoRouter(routes: [
           );
         },
       ),
+      GoRoute(path: '/portions', builder: (_, __) => const PortionPage()),
       GoRoute(path: '/lab', builder: (_, __) => const LifecycleLab()),
       GoRoute(
         path: '/preview',
@@ -116,6 +118,10 @@ class EditorPage extends StatelessWidget {
           TextButton(
             onPressed: () => context.push('/lab'),
             child: const Text('Try account switching'),
+          ),
+          TextButton(
+            onPressed: () => context.push('/portions'),
+            child: const Text('Try multiple controllers'),
           ),
           if (editor.id != 'draft')
             TextButton(

@@ -4,7 +4,7 @@ A high-performance, lightweight state management and dependency injection soluti
 
 > **Migration note:** This version removes navigation (`GetMaterialApp`, `Get.to`, named routes), HTTP (`GetConnect`), animations, internationalization, `GetPlatform`, `GetResponsiveView`, context extensions, and general utilities. Use your own router. A widget can own a local controller through `ControllerScope.create`. For global registrations use `Get.delete()` at the ownership boundary. The `permanent` flag protects a registration from ordinary deletion.
 
-## Testing the lifecycle branch (5.1.0-dev.4)
+## Testing the lifecycle branch (5.1.0-dev.5)
 
 Use the `simple-state-lifecycle` Git ref and run `flutter pub get`. If this branch is already in your lockfile, run `flutter pub upgrade get` to fetch the latest commit. See the [GoRouter example](example/lib/main.dart) and [navigation tests](example/test/route_lifetime_test.dart). GoRouter is only a dependency of the example.
 
@@ -15,6 +15,8 @@ dependencies:
       url: https://github.com/zeddyyz/getx.git
       ref: simple-state-lifecycle
 ```
+
+To combine multiple tagged controllers in one builder, see [GetMultiController](#getmulticontroller).
 
 Wrap the page inside the route builder. Flutter mounts the owner, starts one fresh controller and calls its `onDelete()` when the owner is disposed. This in turn calls `onClose()` once. Rebuilding with the same key preserves the controller.
 
@@ -141,11 +143,14 @@ flutter run -d chrome
 
 Enter a draft, push an editor, and go back. The draft should survive. Open **Try account switching**, tap **Slow read** then **Fast read**, and check that the older response never replaces the latest revision. Switch accounts while a read is pending, then sign out. The debug console shows when each store closes.
 
+Open **Try multiple controllers** to adjust lunch and dinner independently and toggle ounces. The [portion calculator](example/lib/portion_page.dart) combines two tagged controllers calling `update()` with an observable setting in one builder. Pop the route and reopen it to start fresh.
+
 ## Contents
 
 - [Installing](#installing)
 - [Quick Start](#quick-start)
 - [State Management](#state-management)
+  - [GetMultiController](#getmulticontroller)
   - [Reactive State Manager](#reactive-state-manager)
 - [Dependency Management](#dependency-management)
 - [Reactive Variables (.obs)](#reactive-variables-obs)
@@ -190,6 +195,48 @@ void main() => runApp(MaterialApp(
 # State Management
 
 Use `GetBuilder` for explicit `controller.update()` calls. An `id` limits the subscription to matching `update([id])` calls. Use `MixinBuilder` when the same widget needs both these calls and reactive reads.
+
+## GetMultiController
+
+Use one builder when a single part of your UI needs several controllers. Each `ref.watch<T>()` returns a typed controller and accepts its own tag. You can use the same type more than once, combine different types, and watch conditionally. This follows the [Riverpod Consumer pattern](https://riverpod.dev/docs/concepts2/consumers) using the existing Get registry and Rx subscriptions.
+
+For controllers already registered with `Get.put` or `Get.lazyPut`, match the tags at each lookup.
+
+```dart
+GetMultiController(
+  builder: (context, ref) {
+    final lunch = ref.watch<ServingsController>(tag: 'lunch');
+    final dinner = ref.watch<ServingsController>(tag: 'dinner');
+    final units = ref.watch<UnitsController>();
+    final total = lunch.count + dinner.count;
+    final grams = total * 75;
+    return TextButton(
+      onPressed: () => ref.read<ServingsController>(tag: 'lunch').change(1),
+      child: Text(units.ounces.value
+          ? '${(grams / 28.3495).toStringAsFixed(1)} oz'
+          : '$grams g'),
+    );
+  },
+)
+```
+
+- `watch` subscribes to `update()` on a `GetxController`. Use `ref.watch<CartController>(tag: 'cart', id: 'total')` to subscribe to `update(['total'])` for that controller. Repeating the same watch shares one listener.
+- The builder also tracks Rx values it reads directly, including fields on `RxController`. An ID filters manual updates only. Read reactive fields inside the builder so they can trigger it.
+- Use `ref.read<T>(tag: ...)` in callbacks while the widget is mounted. It adds no `update()` subscription. A reactive field read during build still subscribes to that field.
+- An untagged watch checks the nearest local controller before the global registry. A tag selects a global registration. To use a session, pass `scope: context.readScope()` on that lookup. Pass `scope: Get` to request a global explicitly.
+
+To own a controller for just this part of the UI, supply a factory in the builder.
+
+```dart
+final lunch = ref.watch<ServingsController>(
+  tag: 'lunch',
+  create: ServingsController.new,
+);
+```
+
+A factory creates one local instance per widget, type and tag. Its tag is private to this widget. Keep the same tag to retain the instance across rebuilds. Use `create` or `scope` on a lookup, never both.
+
+After each successful build, unused subscriptions detach. Fresh local controllers and spawned instances close when omitted or when the widget unmounts. Borrowed controllers stay with their owners. If a registry entry is replaced, the next build picks up the replacement.
 
 ## Reactive State Manager
 
